@@ -102,7 +102,7 @@ button.tag { cursor: pointer; }
 .btn.danger { background: var(--terra-soft); color: var(--terra); }
 .btn.small { padding: 8px 14px; min-height: 36px; font-size: 14px; border-radius: 11px; }
 .btn.block { width: 100%; }
-.fab { position: fixed; right: 18px; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 15; background: var(--terra); color: #fff;
+.fab { position: fixed; right: 18px; bottom: calc(150px + env(safe-area-inset-bottom)); z-index: 15; background: var(--terra); color: #fff;
   border: 0; border-radius: 999px; padding: 16px 22px; font-weight: 700; box-shadow: 0 8px 24px rgba(196,83,58,.4); display: flex; gap: 8px; align-items: center; }
 .fab svg { width: 20px; height: 20px; }
 
