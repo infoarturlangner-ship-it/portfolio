@@ -32,7 +32,7 @@ const INCOME_TYPES = ['Umowa o pracę (netto)', 'Działalność – mały ZUS', 
 /* ============ stan ============ */
 const state = {
   ready: false, screen: 'loading', user: null, family: null,
-  data: { incomes: [], expenses: [], yearly: [] },
+  data: { incomes: [], expenses: [], yearly: [], fixed: [] },
   view: 'summary', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
 };
 let store;
@@ -53,6 +53,9 @@ const incomesIn = p => state.data.incomes.filter(i => i.recurring
   ? (i.date < p.end && (!i.endDate || i.endDate >= p.start))
   : inPeriod(i.date, p));
 const expensesIn = p => state.data.expenses.filter(e => inPeriod(e.date, p));
+const fixedIn = p => state.data.fixed.filter(f => f.date < p.end && (!f.endDate || f.endDate >= p.start));
+// wydatki zmienne + stałe miesięczne obowiązujące w okresie
+const allExpensesIn = p => [...expensesIn(p), ...fixedIn(p).map(f => ({ ...f, isFixed: true }))];
 const sum = (arr, f = x => x.amount) => arr.reduce((a, x) => a + (+f(x) || 0), 0);
 
 const members = () => Object.entries(state.family?.members || {}).map(([uid, name]) => ({ uid, name }));
@@ -62,14 +65,14 @@ const dueSoon = () => state.data.yearly.filter(y => daysBetween(todayISO(), y.du
   .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 function allTags() {
   const c = {};
-  [...state.data.expenses, ...state.data.yearly].forEach(x => (x.tags || []).forEach(t => c[t] = (c[t] || 0) + 1));
+  [...state.data.expenses, ...state.data.yearly, ...state.data.fixed].forEach(x => (x.tags || []).forEach(t => c[t] = (c[t] || 0) + 1));
   return Object.entries(c).sort((a, b) => b[1] - a[1]).map(x => x[0]);
 }
 
 /* ============ magazyn: tryb podglądu (localStorage) ============ */
 function demoStore() {
   const KEY = 'budzet-demo-v1', subs = [];
-  const load = () => JSON.parse(localStorage.getItem(KEY) || 'null');
+  const load = () => { const d = JSON.parse(localStorage.getItem(KEY) || 'null'); if (d) d.fixed ||= []; return d; };
   const save = d => { localStorage.setItem(KEY, JSON.stringify(d)); };
   const seed = () => {
     const t = todayISO(), d = n => addDays(t, -n), u = a => addDays(t, a);
@@ -85,10 +88,13 @@ function demoStore() {
         { id: 'e1', owner: 'a', amount: 238.4, date: d(0), note: 'Zakupy tygodniowe', tags: ['jedzenie', 'dom'] },
         { id: 'e2', owner: 'b', amount: 89, date: d(1), note: 'Paliwo', tags: ['auto'] },
         { id: 'e3', owner: 'b', amount: 54.9, date: d(1), note: 'Obiad na mieście', tags: ['jedzenie'] },
-        { id: 'e4', owner: 'a', amount: 2400, date: d(3), note: 'Czynsz', tags: ['dom'] },
         { id: 'e5', owner: 'a', amount: 129, date: d(5), note: 'Internet + telefony', tags: ['dom', 'abonamenty'] },
         { id: 'e6', owner: 'b', amount: 312.6, date: d(6), note: 'Buty dla dzieci', tags: ['dzieci', 'ubrania'] },
         { id: 'e7', owner: 'a', amount: 76.5, date: d(8), note: 'Apteka', tags: ['zdrowie'] }
+      ],
+      fixed: [
+        { id: 'f1', owner: 'a', name: 'Czynsz', amount: 2400, date: d0, tags: ['dom'] },
+        { id: 'f2', owner: 'b', name: 'Przedszkole', amount: 650, date: d0, tags: ['dzieci'] }
       ],
       yearly: [
         { id: 'y1', owner: 'a', name: 'OC samochodu', amount: 1800, dueDate: u(12), tags: ['auto', 'ubezpieczenie'] },
@@ -120,7 +126,7 @@ function demoStore() {
   };
 }
 function onData(d) {
-  state.family = d.family; state.data = { incomes: d.incomes, expenses: d.expenses, yearly: d.yearly };
+  state.family = d.family; state.data = { incomes: d.incomes, expenses: d.expenses, yearly: d.yearly, fixed: d.fixed || [] };
   render();
 }
 
@@ -151,7 +157,7 @@ function firebaseStore() {
             if (!state.family.members?.[u.uid]) F.updateDoc(famRef, { [`members.${u.uid}`]: state.user.name });
             else state.user.name = state.family.members[u.uid];
             state.screen = 'app';
-            ['incomes', 'expenses', 'yearly'].forEach(c => unsubs.push(F.onSnapshot(col(c), snap => {
+            ['incomes', 'expenses', 'yearly', 'fixed'].forEach(c => unsubs.push(F.onSnapshot(col(c), snap => {
               state.data[c] = snap.docs.map(x => ({ id: x.id, ...x.data() })); render();
             })));
           }
@@ -188,7 +194,7 @@ function personSwitch() {
 const periodBar = () => { const p = currentPeriod(); return `<div class="period"><button data-act="prev" aria-label="Poprzedni">‹</button><div class="lab">${periodLabel(p)}${state.offset === 0 ? ' · teraz' : ''}</div><button data-act="next" aria-label="Następny">›</button></div>`; };
 
 function summaryView() {
-  const p = currentPeriod(), inc = incomesIn(p), exp = expensesIn(p);
+  const p = currentPeriod(), inc = incomesIn(p), exp = allExpensesIn(p);
   const yearlyMonthly = sum(state.data.yearly, y => y.amount / 12);
   const tin = sum(inc), tout = sum(exp), left = tin - tout - yearlyMonthly;
   const ms = members();
@@ -233,12 +239,23 @@ function expenseRow(e) {
     ${e.tags?.length ? `<div class="tags">${e.tags.map(t => tagHtml(t)).join('')}</div>` : ''}</div>
     <div class="amt num neg">−${fmtMoney(e.amount)}</div></${mine ? 'button' : 'div'}>`;
 }
+function fixedRow(f) {
+  const mine = f.owner === me();
+  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-fixed" data-id="${f.id}"` : ''}>
+    <div class="mid"><div class="t">${esc(f.name)}</div>
+    ${f.tags?.length ? `<div class="tags">${f.tags.map(t => tagHtml(t)).join('')}</div>` : ''}
+    ${f.endDate ? `<div class="small muted">do ${fmtShort(f.endDate)}</div>` : ''}</div>
+    <div class="amt num neg">−${fmtMoney(f.amount)}</div></${mine ? 'button' : 'div'}>`;
+}
 function expensesView() {
   const p = currentPeriod(), uid = viewUid();
   const list = expensesIn(p).filter(e => e.owner === uid).sort((a, b) => b.date.localeCompare(a.date));
+  const fixed = fixedIn(p).filter(f => f.owner === uid);
   const groups = {}; list.forEach(e => (groups[e.date] ||= []).push(e));
   return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
-    <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list))}</b></div>
+    <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed))}</b></div>
+    ${fixed.length || uid === me() ? `<h2>Stałe co miesiąc · ${fmtMoney(sum(fixed))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
+      ${uid === me() ? '<button class="btn ghost small" style="margin-top:10px" data-act="add-fixed">+ Stały wydatek</button>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
     ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
       : '<div class="empty">Brak wydatków w tym okresie.</div>'}
     ${uid === me() ? fab('Dodaj wydatek', 'add-expense') : ''}`;
@@ -337,6 +354,12 @@ function renderModal() {
     <label class="field"><span>Rodzaj</span><select id="f-type">${INCOME_TYPES.filter(t => m.kind === 'main' ? !t.startsWith('Świadczenie') : true).map(t => `<option ${t === (it.type || (m.kind === 'main' ? INCOME_TYPES[0] : INCOME_TYPES[4])) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     <label class="check"><input type="checkbox" id="f-rec" ${it.id ? (it.recurring ? 'checked' : '') : 'checked'}> Powtarzaj co miesiąc</label>
     <label class="field"><span>Od kiedy / data wpływu</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
+  if (m.type === 'fixed') body = `<h3>${it.id ? 'Edytuj stały wydatek' : 'Nowy stały wydatek'}</h3>
+    <p class="muted small" style="margin-top:-8px">Kwota, która co miesiąc jest taka sama (czynsz, rata, przedszkole). Zmienne rachunki dodawaj zwykłym wydatkiem.</p>
+    <label class="field"><span>Nazwa</span><input type="text" id="f-name" value="${esc(it.name || '')}" placeholder="np. Czynsz" required></label>
+    <label class="field"><span>Kwota miesięczna (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
+    ${tagField()}
+    <label class="field"><span>Obowiązuje od</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
   if (m.type === 'yearly') body = `<h3>${it.id ? 'Edytuj opłatę roczną' : 'Nowa opłata roczna'}</h3>
     <label class="field"><span>Nazwa</span><input type="text" id="f-name" value="${esc(it.name || '')}" placeholder="np. OC samochodu" required></label>
     <label class="field"><span>Kwota roczna (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
@@ -345,7 +368,7 @@ function renderModal() {
   if (m.type === 'merge') body = `<h3>Połącz hasztagi</h3><p class="muted small">Wszystkie wpisy z pierwszym hasztagiem dostaną drugi. Zmieniają się też wpisy drugiej osoby.</p>
     <label class="field"><span>Zamień…</span><select id="f-from">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>
     <label class="field"><span>…na</span><select id="f-to">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>`;
-  const extra = m.type === 'income' && it.id && it.recurring && !it.endDate ? `<button type="button" class="btn ghost" data-act="end-income">Zakończ od dziś</button>` : '';
+  const extra = (m.type === 'income' ? it.recurring : m.type === 'fixed') && it.id && !it.endDate ? `<button type="button" class="btn ghost" data-act="end-income">Zakończ od dziś</button>` : '';
   const pay = m.type === 'yearly' && it.id ? `<button type="button" class="btn ghost" data-act="paid">Opłacone → następny rok</button>` : '';
   const del = it.id ? `<button type="button" class="btn danger" data-act="delete">Usuń</button>` : '';
   const wrap = document.createElement('div'); wrap.id = 'modal'; wrap.className = 'scrim';
@@ -362,7 +385,7 @@ async function submitForm(type) {
   try {
     if (type === 'merge') {
       const from = g('f-from'), to = g('f-to'); if (from === to) return toast('Wybierz dwa różne hasztagi');
-      for (const c of ['expenses', 'yearly']) for (const x of state.data[c]) if (x.tags?.includes(from))
+      for (const c of ['expenses', 'yearly', 'fixed']) for (const x of state.data[c]) if (x.tags?.includes(from))
         await store.update(c, x.id, { tags: [...new Set(x.tags.map(t => t === from ? to : t))] });
       toast('Połączono'); return closeModal();
     }
@@ -374,6 +397,10 @@ async function submitForm(type) {
     if (type === 'income') {
       const o = { amount, name: g('f-name').trim(), type: g('f-type'), kind: m.kind || it.kind, recurring: document.getElementById('f-rec').checked, date: g('f-date') || todayISO() };
       it.id ? await store.update('incomes', it.id, o) : await store.add('incomes', o);
+    }
+    if (type === 'fixed') {
+      const o = { amount, name: g('f-name').trim(), date: g('f-date') || todayISO(), tags: [...state.formTags] };
+      it.id ? await store.update('fixed', it.id, o) : await store.add('fixed', o);
     }
     if (type === 'yearly') {
       const o = { amount, name: g('f-name').trim(), dueDate: g('f-date') || todayISO(), tags: [...state.formTags] };
@@ -434,6 +461,8 @@ document.addEventListener('click', async e => {
   if (a === 'next') { state.offset++; return render(); }
   if (a === 'add-expense') return openModal({ type: 'expense' });
   if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
+  if (a === 'add-fixed') return openModal({ type: 'fixed' });
+  if (a === 'edit-fixed') return openModal({ type: 'fixed', item: find('fixed', id) });
   if (a === 'add-income') return openModal({ type: 'income', kind: el.dataset.kind });
   if (a === 'edit-income') { const it = find('incomes', id); return openModal({ type: 'income', item: it, kind: it.kind }); }
   if (a === 'add-yearly') return openModal({ type: 'yearly' });
@@ -444,10 +473,10 @@ document.addEventListener('click', async e => {
   if (a === 'rm-tag') { state.formTags = state.formTags.filter(t => t !== el.dataset.t); return tagUI(); }
   if (a === 'delete') {
     if (!confirm('Na pewno usunąć?')) return;
-    const c = { expense: 'expenses', income: 'incomes', yearly: 'yearly' }[state.modal.type];
+    const c = { expense: 'expenses', income: 'incomes', yearly: 'yearly', fixed: 'fixed' }[state.modal.type];
     await store.remove(c, state.modal.item.id); closeModal(); return render();
   }
-  if (a === 'end-income') { await store.update('incomes', state.modal.item.id, { endDate: todayISO() }); closeModal(); return render(); }
+  if (a === 'end-income') { await store.update(state.modal.type === 'fixed' ? 'fixed' : 'incomes', state.modal.item.id, { endDate: todayISO() }); closeModal(); return render(); }
   if (a === 'paid') { const y = state.modal.item, d = toDate(y.dueDate); await store.update('yearly', y.id, { dueDate: isoOf(d.getFullYear() + 1, d.getMonth(), d.getDate()) }); closeModal(); toast('Termin przesunięty o rok'); return render(); }
   if (a === 'theme') { const v = el.dataset.v; v === 'auto' ? localStorage.removeItem('budzet-theme') : localStorage.setItem('budzet-theme', v); applyTheme(); return render(); }
   if (a === 'save-settings') {
