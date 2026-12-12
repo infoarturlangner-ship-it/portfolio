@@ -1,0 +1,495 @@
+import { FIREBASE_CONFIG } from './firebase-config.js';
+
+/* ============ narzędzia ============ */
+const DEMO = !FIREBASE_CONFIG.apiKey;
+const $app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const isoOf = (y, m0, d) => { const t = new Date(y, m0, d); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; };
+const todayISO = () => { const d = new Date(); return isoOf(d.getFullYear(), d.getMonth(), d.getDate()); };
+const toDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (iso, n) => { const d = toDate(iso); return isoOf(d.getFullYear(), d.getMonth(), d.getDate() + n); };
+const daysBetween = (a, b) => Math.round((toDate(b) - toDate(a)) / 864e5);
+const fmtMoney = n => new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN', minimumFractionDigits: Number.isInteger(+n) ? 0 : 2, maximumFractionDigits: 2 }).format(n || 0);
+const fmtShort = iso => toDate(iso).toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
+const fmtLong = iso => toDate(iso).toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' });
+const parseAmount = v => { const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? Math.round(n * 100) / 100 : NaN; };
+const normTag = s => s.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-');
+const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const tagHtml = (t, tag = 'span', extra = '') => `<${tag} class="tag" style="--h:${hue(t)}" ${extra}>#${esc(t)}</${tag}>`;
+const initial = n => esc((n || '?').trim().charAt(0).toUpperCase());
+
+const ICONS = {
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>',
+  out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13M6 12l6 6 6-6"/></svg>',
+  inn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V7M6 12l6-6 6 6"/></svg>',
+  year: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>',
+  cog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.4-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.2-.8.2-1.2z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>'
+};
+const INCOME_TYPES = ['Umowa o pracę (netto)', 'Działalność – mały ZUS', 'Działalność – duży ZUS', 'Umowa zlecenie / dzieło', 'Świadczenie (np. 800+)', 'Inne'];
+
+/* ============ stan ============ */
+const state = {
+  ready: false, screen: 'loading', user: null, family: null,
+  data: { incomes: [], expenses: [], yearly: [] },
+  view: 'summary', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
+};
+let store;
+
+/* ============ okres rozliczeniowy ============ */
+const startDay = () => state.family?.startDay || 10;
+function currentPeriod() {
+  const sd = startDay(), t = new Date();
+  let y = t.getFullYear(), m0 = t.getMonth();
+  if (t.getDate() < sd) m0 -= 1;
+  const b = new Date(y, m0 + state.offset, 1);
+  const start = isoOf(b.getFullYear(), b.getMonth(), sd), end = isoOf(b.getFullYear(), b.getMonth() + 1, sd);
+  return { start, end };
+}
+const periodLabel = p => `${fmtShort(p.start)} – ${fmtShort(addDays(p.end, -1))}`;
+const inPeriod = (iso, p) => iso >= p.start && iso < p.end;
+const incomesIn = p => state.data.incomes.filter(i => i.recurring
+  ? (i.date < p.end && (!i.endDate || i.endDate >= p.start))
+  : inPeriod(i.date, p));
+const expensesIn = p => state.data.expenses.filter(e => inPeriod(e.date, p));
+const sum = (arr, f = x => x.amount) => arr.reduce((a, x) => a + (+f(x) || 0), 0);
+
+const members = () => Object.entries(state.family?.members || {}).map(([uid, name]) => ({ uid, name }));
+const nameOf = uid => state.family?.members?.[uid] || '—';
+const me = () => state.user?.uid;
+const dueSoon = () => state.data.yearly.filter(y => daysBetween(todayISO(), y.dueDate) <= 30)
+  .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+function allTags() {
+  const c = {};
+  [...state.data.expenses, ...state.data.yearly].forEach(x => (x.tags || []).forEach(t => c[t] = (c[t] || 0) + 1));
+  return Object.entries(c).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+}
+
+/* ============ magazyn: tryb podglądu (localStorage) ============ */
+function demoStore() {
+  const KEY = 'budzet-demo-v1', subs = [];
+  const load = () => JSON.parse(localStorage.getItem(KEY) || 'null');
+  const save = d => { localStorage.setItem(KEY, JSON.stringify(d)); };
+  const seed = () => {
+    const t = todayISO(), d = n => addDays(t, -n), u = a => addDays(t, a);
+    const d0 = isoOf(new Date().getFullYear(), new Date().getMonth() - 2, 10);
+    const data = {
+      family: { name: 'Nasza rodzina', startDay: 10, members: { a: 'Artur', b: 'Żona' }, allowedEmails: [] },
+      incomes: [
+        { id: 'i1', owner: 'a', name: 'Wynagrodzenie', kind: 'main', type: INCOME_TYPES[1], amount: 9200, recurring: true, date: d0 },
+        { id: 'i2', owner: 'b', name: 'Wynagrodzenie', kind: 'main', type: INCOME_TYPES[0], amount: 6400, recurring: true, date: d0 },
+        { id: 'i3', owner: 'b', name: '800+ (2 dzieci)', kind: 'extra', type: INCOME_TYPES[4], amount: 1600, recurring: true, date: d0 }
+      ],
+      expenses: [
+        { id: 'e1', owner: 'a', amount: 238.4, date: d(0), note: 'Zakupy tygodniowe', tags: ['jedzenie', 'dom'] },
+        { id: 'e2', owner: 'b', amount: 89, date: d(1), note: 'Paliwo', tags: ['auto'] },
+        { id: 'e3', owner: 'b', amount: 54.9, date: d(1), note: 'Obiad na mieście', tags: ['jedzenie'] },
+        { id: 'e4', owner: 'a', amount: 2400, date: d(3), note: 'Czynsz', tags: ['dom'] },
+        { id: 'e5', owner: 'a', amount: 129, date: d(5), note: 'Internet + telefony', tags: ['dom', 'abonamenty'] },
+        { id: 'e6', owner: 'b', amount: 312.6, date: d(6), note: 'Buty dla dzieci', tags: ['dzieci', 'ubrania'] },
+        { id: 'e7', owner: 'a', amount: 76.5, date: d(8), note: 'Apteka', tags: ['zdrowie'] }
+      ],
+      yearly: [
+        { id: 'y1', owner: 'a', name: 'OC samochodu', amount: 1800, dueDate: u(12), tags: ['auto', 'ubezpieczenie'] },
+        { id: 'y2', owner: 'a', name: 'Ubezpieczenie domu', amount: 1260, dueDate: u(95), tags: ['dom', 'ubezpieczenie'] },
+        { id: 'y3', owner: 'b', name: 'Przegląd auta', amount: 250, dueDate: u(150), tags: ['auto'] }
+      ]
+    };
+    save(data); return data;
+  };
+  const get = () => load() || seed();
+  const emit = () => { const d = get(); subs.forEach(f => f(d)); };
+  return {
+    async init() {
+      const uid = localStorage.getItem('budzet-demo-me') || 'a';
+      const d = get();
+      state.user = { uid, name: d.family.members[uid] };
+      state.screen = 'app'; emit();
+    },
+    subscribe(cb) { subs.push(cb); cb(get()); },
+    async add(col, obj) { const d = get(); d[col].push({ ...obj, id: 'x' + Math.random().toString(36).slice(2, 9), owner: me() }); save(d); emit(); },
+    async update(col, id, obj) { const d = get(); const i = d[col].findIndex(x => x.id === id); d[col][i] = { ...d[col][i], ...obj }; save(d); emit(); },
+    async remove(col, id) { const d = get(); d[col] = d[col].filter(x => x.id !== id); save(d); emit(); },
+    async setFamily(obj) { const d = get(); d.family = { ...d.family, ...obj }; save(d); emit(); },
+    async setMyName(name) { const d = get(); d.family.members[me()] = name; state.user.name = name; save(d); emit(); },
+    async invite() { toast('W trybie podglądu zaproszenia są wyłączone'); },
+    switchUser(uid) { localStorage.setItem('budzet-demo-me', uid); state.user = { uid, name: get().family.members[uid] }; state.viewUid = null; emit(); },
+    resetDemo() { localStorage.removeItem(KEY); seed(); emit(); },
+    async signOut() { toast('W trybie podglądu nie ma logowania'); }
+  };
+}
+function onData(d) {
+  state.family = d.family; state.data = { incomes: d.incomes, expenses: d.expenses, yearly: d.yearly };
+  render();
+}
+
+/* ============ magazyn: Firebase ============ */
+function firebaseStore() {
+  let F, A, db, auth, famRef, unsubs = [];
+  const col = c => F.collection(db, 'families', state.family.id, c);
+  return {
+    async init() {
+      const base = 'https://www.gstatic.com/firebasejs/10.12.2/';
+      const [app, au, fs] = await Promise.all([import(base + 'firebase-app.js'), import(base + 'firebase-auth.js'), import(base + 'firebase-firestore.js')]);
+      A = au; F = fs;
+      const fa = app.initializeApp(FIREBASE_CONFIG);
+      auth = A.getAuth(fa);
+      db = F.initializeFirestore(fa, { localCache: F.persistentLocalCache() });
+      A.onAuthStateChanged(auth, async u => {
+        unsubs.forEach(f => f()); unsubs = [];
+        if (!u) { state.user = null; state.family = null; state.screen = 'login'; return render(); }
+        state.user = { uid: u.uid, email: u.email.toLowerCase(), name: u.displayName || u.email.split('@')[0] };
+        const q = await F.getDocs(F.query(F.collection(db, 'families'), F.where('allowedEmails', 'array-contains', state.user.email)));
+        if (q.empty) { state.screen = 'setup'; return render(); }
+        famRef = q.docs[0].ref;
+        let first = true;
+        unsubs.push(F.onSnapshot(famRef, s => {
+          state.family = { id: s.id, ...s.data() };
+          if (first) {
+            first = false;
+            if (!state.family.members?.[u.uid]) F.updateDoc(famRef, { [`members.${u.uid}`]: state.user.name });
+            else state.user.name = state.family.members[u.uid];
+            state.screen = 'app';
+            ['incomes', 'expenses', 'yearly'].forEach(c => unsubs.push(F.onSnapshot(col(c), snap => {
+              state.data[c] = snap.docs.map(x => ({ id: x.id, ...x.data() })); render();
+            })));
+          }
+          render();
+        }));
+      });
+    },
+    async login(email, pass) { await A.signInWithEmailAndPassword(auth, email, pass); },
+    async register(email, pass) { await A.createUserWithEmailAndPassword(auth, email, pass); },
+    async google() { await A.signInWithPopup(auth, new A.GoogleAuthProvider()); },
+    async createFamily(name, partnerEmail) {
+      const allowed = [state.user.email]; if (partnerEmail) allowed.push(partnerEmail.toLowerCase());
+      await F.addDoc(F.collection(db, 'families'), { name, startDay: 10, allowedEmails: allowed, members: { [state.user.uid]: state.user.name } });
+      location.reload();
+    },
+    subscribe() {},
+    async add(c, obj) { await F.addDoc(col(c), { ...obj, owner: me(), createdAt: Date.now() }); },
+    async update(c, id, obj) { await F.updateDoc(F.doc(db, 'families', state.family.id, c, id), obj); },
+    async remove(c, id) { await F.deleteDoc(F.doc(db, 'families', state.family.id, c, id)); },
+    async setFamily(obj) { await F.updateDoc(famRef, obj); },
+    async setMyName(name) { await F.updateDoc(famRef, { [`members.${me()}`]: name }); },
+    async invite(email) { await F.updateDoc(famRef, { allowedEmails: F.arrayUnion(email.toLowerCase()) }); },
+    async signOut() { await A.signOut(auth); }
+  };
+}
+
+/* ============ widoki ============ */
+function viewUid() { return state.viewUid && state.family.members[state.viewUid] ? state.viewUid : me(); }
+function personSwitch() {
+  const ms = members(); if (ms.length < 2) return '';
+  return `<div class="seg" style="margin-bottom:14px">${ms.map(m =>
+    `<button class="${m.uid === viewUid() ? 'on' : ''}" data-act="person" data-uid="${m.uid}">${esc(m.name)}${m.uid === me() ? ' (Ty)' : ''}</button>`).join('')}</div>`;
+}
+const periodBar = () => { const p = currentPeriod(); return `<div class="period"><button data-act="prev" aria-label="Poprzedni">‹</button><div class="lab">${periodLabel(p)}${state.offset === 0 ? ' · teraz' : ''}</div><button data-act="next" aria-label="Następny">›</button></div>`; };
+
+function summaryView() {
+  const p = currentPeriod(), inc = incomesIn(p), exp = expensesIn(p);
+  const yearlyMonthly = sum(state.data.yearly, y => y.amount / 12);
+  const tin = sum(inc), tout = sum(exp), left = tin - tout - yearlyMonthly;
+  const ms = members();
+  const byTag = {};
+  exp.forEach(e => (e.tags?.length ? e.tags : ['bez tagu']).forEach(t => byTag[t] = (byTag[t] || 0) + e.amount));
+  const tagRows = Object.entries(byTag).sort((a, b) => b[1] - a[1]);
+  const maxT = tagRows[0]?.[1] || 1;
+  const soon = dueSoon();
+  return `
+    <div class="head"><h1>Podsumowanie</h1></div>
+    ${periodBar()}
+    <div class="card hero" style="margin-top:14px">
+      <div class="label">Zostaje po odłożeniu na opłaty roczne</div>
+      <div class="big serif num ${left < 0 ? 'neg' : ''}">${fmtMoney(left)}</div>
+      <div class="label">z wpływów ${fmtMoney(tin)}</div>
+    </div>
+    <div class="grid3">
+      <div class="stat"><div class="l">Wpływy</div><div class="v num pos">${fmtMoney(tin)}</div></div>
+      <div class="stat"><div class="l">Wydatki</div><div class="v num neg">${fmtMoney(tout)}</div></div>
+      <div class="stat"><div class="l">Odłożyć na roczne</div><div class="v num">${fmtMoney(yearlyMonthly)}</div></div>
+    </div>
+    ${soon.length ? `<h2>Zbliżające się opłaty</h2><div class="list">${soon.map(yearRow).join('')}</div>` : ''}
+    <h2>Osobno</h2>
+    <div class="list">${ms.map(m => {
+      const i = sum(inc.filter(x => x.owner === m.uid)), o = sum(exp.filter(x => x.owner === m.uid));
+      return `<div class="row"><div class="avatar">${initial(m.name)}</div><div class="mid"><div class="t">${esc(m.name)}</div>
+        <div class="small muted num">wpływy ${fmtMoney(i)} · wydał(a) ${fmtMoney(o)}</div></div></div>`;
+    }).join('')}</div>
+    <h2>Na co idą pieniądze</h2>
+    ${tagRows.length ? `<div class="card split">${tagRows.map(([t, v]) => `<div>
+      <div style="display:flex;justify-content:space-between;align-items:center">${t === 'bez tagu' ? '<span class="muted small">bez tagu</span>' : tagHtml(t)}<b class="num">${fmtMoney(v)}</b></div>
+      <div class="bar"><i style="width:${Math.max(3, v / maxT * 100)}%"></i></div></div>`).join('')}
+      <div class="small muted">Wydatek z kilkoma tagami liczy się przy każdym z nich.</div></div>`
+      : '<div class="card empty">Brak wydatków w tym okresie</div>'}`;
+}
+
+function expenseRow(e) {
+  const mine = e.owner === me();
+  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-expense" data-id="${e.id}"` : ''}>
+    <div class="avatar">${initial(nameOf(e.owner))}</div>
+    <div class="mid"><div class="t">${esc(e.note || (e.tags || []).map(t => '#' + t).join(' ') || 'Wydatek')}</div>
+    ${e.tags?.length ? `<div class="tags">${e.tags.map(t => tagHtml(t)).join('')}</div>` : ''}</div>
+    <div class="amt num neg">−${fmtMoney(e.amount)}</div></${mine ? 'button' : 'div'}>`;
+}
+function expensesView() {
+  const p = currentPeriod(), uid = viewUid();
+  const list = expensesIn(p).filter(e => e.owner === uid).sort((a, b) => b.date.localeCompare(a.date));
+  const groups = {}; list.forEach(e => (groups[e.date] ||= []).push(e));
+  return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
+    <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list))}</b></div>
+    ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
+      : '<div class="empty">Brak wydatków w tym okresie.</div>'}
+    ${uid === me() ? fab('Dodaj wydatek', 'add-expense') : ''}`;
+}
+
+function incomeRow(i) {
+  const mine = i.owner === me();
+  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-income" data-id="${i.id}"` : ''}>
+    <div class="mid"><div class="t">${esc(i.name)}</div>
+    <div class="small muted">${esc(i.type || '')}${i.recurring ? ' · co miesiąc' + (i.endDate ? ' (zakończone ' + fmtShort(i.endDate) + ')' : '') : ' · ' + fmtShort(i.date)}</div></div>
+    <div class="amt num pos">+${fmtMoney(i.amount)}</div></${mine ? 'button' : 'div'}>`;
+}
+function incomesView() {
+  const uid = viewUid(), p = currentPeriod();
+  const mine = state.data.incomes.filter(i => i.owner === uid);
+  const main = mine.filter(i => i.kind === 'main'), extra = mine.filter(i => i.kind !== 'main');
+  const total = sum(incomesIn(p).filter(i => i.owner === uid));
+  return `<div class="head"><h1>Wpływy</h1></div>${personSwitch()}
+    <div class="card" style="display:flex;justify-content:space-between"><span class="muted">W okresie ${periodLabel(p)}</span><b class="num pos">${fmtMoney(total)}</b></div>
+    <h2>Wynagrodzenie</h2><div class="list">${main.map(incomeRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
+    <h2>Dodatkowe wpływy</h2><div class="list">${extra.map(incomeRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
+    ${uid === me() ? `<div class="actions" style="margin-top:18px"><button class="btn ghost" data-act="add-income" data-kind="main">+ Wynagrodzenie</button><button class="btn ghost" data-act="add-income" data-kind="extra">+ Dodatkowy wpływ</button></div>` : ''}`;
+}
+
+function yearRow(y) {
+  const left = daysBetween(todayISO(), y.dueDate), mine = y.owner === me();
+  const badge = left < 0 ? `<span class="due">po terminie ${-left} dni</span>` : left <= 30 ? `<span class="due">za ${left} dni</span>` : `<span class="small muted">${fmtShort(y.dueDate)}</span>`;
+  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-yearly" data-id="${y.id}"` : ''}>
+    <div class="mid"><div class="t">${esc(y.name)}</div>
+    <div class="small muted num">${fmtMoney(y.amount)} rocznie · odkładaj ${fmtMoney(y.amount / 12)}/mies.</div>
+    ${y.tags?.length ? `<div class="tags">${y.tags.map(t => tagHtml(t)).join('')}</div>` : ''}</div>${badge}</${mine ? 'button' : 'div'}>`;
+}
+function yearlyView() {
+  const uid = viewUid();
+  const list = state.data.yearly.filter(y => y.owner === uid).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return `<div class="head"><h1>Wydatki roczne</h1></div>${personSwitch()}
+    <div class="card" style="display:flex;justify-content:space-between"><span class="muted">Do odłożenia co miesiąc</span><b class="num">${fmtMoney(sum(list, y => y.amount / 12))}</b></div>
+    <div class="list" style="margin-top:14px">${list.map(yearRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
+    ${uid === me() ? fab('Dodaj opłatę roczną', 'add-yearly') : ''}`;
+}
+
+function settingsView() {
+  const f = state.family, theme = localStorage.getItem('budzet-theme') || 'auto';
+  return `<div class="head"><h1>Ustawienia</h1></div>
+    <div class="card">
+      <label class="field"><span>Twoje imię</span><input type="text" id="s-name" value="${esc(state.user.name)}"></label>
+      <label class="field"><span>Dzień rozliczeniowy (miesiąc budżetowy zaczyna się od…)</span><select id="s-day">${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${f.startDay == i + 1 ? 'selected' : ''}>${i + 1}.</option>`).join('')}</select></label>
+      <button class="btn block" data-act="save-settings">Zapisz</button>
+    </div>
+    <h2>Wygląd</h2>
+    <div class="seg">${[['auto', 'Automatyczny'], ['light', 'Jasny'], ['dark', 'Ciemny']].map(([k, l]) => `<button class="${theme === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>
+    <h2>Hasztagi</h2>
+    <div class="card"><div class="tags" style="margin:0 0 12px">${allTags().map(t => tagHtml(t)).join('') || '<span class="muted">Brak</span>'}</div>
+      <button class="btn ghost small" data-act="merge-tags">Połącz dwa hasztagi</button></div>
+    ${DEMO ? `<h2>Tryb podglądu</h2><div class="card"><div class="small muted" style="margin-bottom:10px">Dane są tylko w tej przeglądarce. Podejrzyj aplikację oczami drugiej osoby:</div>
+      <div class="seg">${members().map(m => `<button class="${m.uid === me() ? 'on' : ''}" data-act="demo-user" data-uid="${m.uid}">${esc(m.name)}</button>`).join('')}</div>
+      <div style="margin-top:12px"><button class="btn danger small" data-act="demo-reset">Przywróć przykładowe dane</button></div></div>`
+      : `<h2>Zaproś osobę</h2><div class="card"><div class="small muted" style="margin-bottom:10px">Osoby dopuszczone: ${esc((f.allowedEmails || []).join(', '))}</div>
+      <label class="field"><span>E-mail (to samo konto Google lub e-mail, którego użyje do rejestracji)</span><input type="email" id="s-invite" placeholder="zona@example.com"></label>
+      <button class="btn ghost small" data-act="invite">Dodaj</button></div>
+      <div style="margin-top:22px"><button class="btn ghost block" data-act="logout">Wyloguj się</button></div>`}`;
+}
+
+const fab = (label, act) => `<button class="fab" data-act="${act}">${ICONS.plus}${label}</button>`;
+const NAV = [['summary', 'Podsumowanie', 'home'], ['expenses', 'Wydatki', 'out'], ['incomes', 'Wpływy', 'inn'], ['yearly', 'Roczne', 'year'], ['settings', 'Ustawienia', 'cog']];
+
+/* ============ formularze (arkusze) ============ */
+const tagField = () => `<div class="field"><span>Hasztagi</span><div class="chips-in" id="chips"></div><div class="sugg" id="sugg"></div></div>`;
+function tagUI() {
+  const box = document.getElementById('chips'); if (!box) return;
+  const inp = document.getElementById('tag-in'), val = inp ? inp.value : '';
+  box.innerHTML = state.formTags.map(t => tagHtml(t, 'button', `type="button" data-act="rm-tag" data-t="${esc(t)}" title="Usuń"`)).join('') +
+    `<input type="text" id="tag-in" placeholder="${state.formTags.length ? '' : 'np. jedzenie'}" autocomplete="off" autocapitalize="none" value="${esc(val)}">`;
+  const q = normTag(val);
+  const sug = allTags().filter(t => !state.formTags.includes(t) && (!q || t.includes(q))).slice(0, 10);
+  document.getElementById('sugg').innerHTML = sug.map(t => tagHtml(t, 'button', `type="button" data-act="add-tag" data-t="${esc(t)}"`)).join('');
+  if (inp || val) { const n = document.getElementById('tag-in'); n.focus(); n.setSelectionRange(val.length, val.length); }
+}
+function addTag(raw) { const t = normTag(raw); if (t && !state.formTags.includes(t)) state.formTags.push(t); }
+
+function openModal(m) { state.modal = m; state.formTags = [...(m.item?.tags || [])]; renderModal(); tagUI(); if (m.type !== 'merge') document.getElementById('f-amount')?.focus(); }
+function closeModal() { state.modal = null; document.getElementById('modal')?.remove(); render(); }
+function renderModal() {
+  document.getElementById('modal')?.remove();
+  const m = state.modal; if (!m) return;
+  const it = m.item || {};
+  let body = '';
+  if (m.type === 'expense') body = `<h3>${it.id ? 'Edytuj wydatek' : 'Nowy wydatek'}</h3>
+    <label class="field"><span>Kwota (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
+    <label class="field"><span>Opis</span><input type="text" id="f-note" placeholder="Na co?" value="${esc(it.note || '')}"></label>
+    ${tagField()}
+    <label class="field"><span>Data</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
+  if (m.type === 'income') body = `<h3>${it.id ? 'Edytuj wpływ' : m.kind === 'main' ? 'Nowe wynagrodzenie' : 'Nowy dodatkowy wpływ'}</h3>
+    <label class="field"><span>Nazwa</span><input type="text" id="f-name" value="${esc(it.name || (m.kind === 'main' ? 'Wynagrodzenie' : ''))}" placeholder="np. 800+" required></label>
+    <label class="field"><span>Kwota netto (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
+    <label class="field"><span>Rodzaj</span><select id="f-type">${INCOME_TYPES.filter(t => m.kind === 'main' ? !t.startsWith('Świadczenie') : true).map(t => `<option ${t === (it.type || (m.kind === 'main' ? INCOME_TYPES[0] : INCOME_TYPES[4])) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label class="check"><input type="checkbox" id="f-rec" ${it.id ? (it.recurring ? 'checked' : '') : 'checked'}> Powtarzaj co miesiąc</label>
+    <label class="field"><span>Od kiedy / data wpływu</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
+  if (m.type === 'yearly') body = `<h3>${it.id ? 'Edytuj opłatę roczną' : 'Nowa opłata roczna'}</h3>
+    <label class="field"><span>Nazwa</span><input type="text" id="f-name" value="${esc(it.name || '')}" placeholder="np. OC samochodu" required></label>
+    <label class="field"><span>Kwota roczna (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
+    <label class="field"><span>Najbliższy termin płatności</span><input type="date" id="f-date" value="${it.dueDate || todayISO()}"></label>
+    ${tagField()}`;
+  if (m.type === 'merge') body = `<h3>Połącz hasztagi</h3><p class="muted small">Wszystkie wpisy z pierwszym hasztagiem dostaną drugi. Zmieniają się też wpisy drugiej osoby.</p>
+    <label class="field"><span>Zamień…</span><select id="f-from">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>
+    <label class="field"><span>…na</span><select id="f-to">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>`;
+  const extra = m.type === 'income' && it.id && it.recurring && !it.endDate ? `<button type="button" class="btn ghost" data-act="end-income">Zakończ od dziś</button>` : '';
+  const pay = m.type === 'yearly' && it.id ? `<button type="button" class="btn ghost" data-act="paid">Opłacone → następny rok</button>` : '';
+  const del = it.id ? `<button type="button" class="btn danger" data-act="delete">Usuń</button>` : '';
+  const wrap = document.createElement('div'); wrap.id = 'modal'; wrap.className = 'scrim';
+  wrap.innerHTML = `<form class="sheet" data-form="${m.type}"><div class="grab"></div>${body}
+    <div class="actions" style="flex-wrap:wrap">${pay}${extra}</div>
+    <div class="actions"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">Zapisz</button></div></form>`;
+  wrap.addEventListener('mousedown', e => { if (e.target === wrap) closeModal(); });
+  document.body.appendChild(wrap);
+}
+
+async function submitForm(type) {
+  const m = state.modal, it = m.item || {}, g = id => document.getElementById(id)?.value;
+  const pending = document.getElementById('tag-in')?.value; if (pending) addTag(pending);
+  try {
+    if (type === 'merge') {
+      const from = g('f-from'), to = g('f-to'); if (from === to) return toast('Wybierz dwa różne hasztagi');
+      for (const c of ['expenses', 'yearly']) for (const x of state.data[c]) if (x.tags?.includes(from))
+        await store.update(c, x.id, { tags: [...new Set(x.tags.map(t => t === from ? to : t))] });
+      toast('Połączono'); return closeModal();
+    }
+    const amount = parseAmount(g('f-amount')); if (!(amount > 0)) return toast('Wpisz poprawną kwotę');
+    if (type === 'expense') {
+      const o = { amount, note: g('f-note').trim(), date: g('f-date') || todayISO(), tags: [...state.formTags] };
+      it.id ? await store.update('expenses', it.id, o) : await store.add('expenses', o);
+    }
+    if (type === 'income') {
+      const o = { amount, name: g('f-name').trim(), type: g('f-type'), kind: m.kind || it.kind, recurring: document.getElementById('f-rec').checked, date: g('f-date') || todayISO() };
+      it.id ? await store.update('incomes', it.id, o) : await store.add('incomes', o);
+    }
+    if (type === 'yearly') {
+      const o = { amount, name: g('f-name').trim(), dueDate: g('f-date') || todayISO(), tags: [...state.formTags] };
+      it.id ? await store.update('yearly', it.id, o) : await store.add('yearly', o);
+    }
+    closeModal(); toast('Zapisano');
+  } catch (e) { toast('Nie udało się zapisać: ' + (e.message || e)); }
+}
+
+/* ============ ekrany logowania ============ */
+function authView() {
+  const reg = state.authMode === 'register';
+  return `<div class="auth"><h1>Budżet domowy</h1><p class="muted" style="margin:6px 0 28px">Tylko dla Waszej rodziny.</p>
+  <form data-form="auth"><label class="field"><span>E-mail</span><input type="email" id="a-mail" autocomplete="email" required></label>
+  <label class="field"><span>Hasło</span><input type="password" id="a-pass" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="6" required></label>
+  <div class="err">${esc(state.authErr)}</div>
+  <button class="btn block" type="submit">${reg ? 'Załóż konto' : 'Zaloguj się'}</button></form>
+  <button class="btn ghost block" style="margin-top:10px" data-act="google">Zaloguj przez Google</button>
+  <p class="small muted" style="text-align:center;margin-top:20px"><a href="#" data-act="auth-mode" style="color:var(--green);font-weight:600">${reg ? 'Mam już konto' : 'Pierwsze logowanie? Załóż konto'}</a></p></div>`;
+}
+const setupView = () => `<div class="auth"><h1>Witaj!</h1><p class="muted" style="margin:6px 0 24px">Nie ma jeszcze rodziny powiązanej z ${esc(state.user.email)}. Załóż ją teraz (zrób to tylko Ty, druga osoba dołączy przez zaproszenie).</p>
+  <form data-form="setup"><label class="field"><span>Imię (jak ma Cię widzieć rodzina)</span><input type="text" id="c-me" value="${esc(state.user.name)}" required></label>
+  <label class="field"><span>Nazwa rodziny</span><input type="text" id="c-name" value="Nasza rodzina" required></label>
+  <label class="field"><span>E-mail drugiej osoby (opcjonalnie, można później)</span><input type="email" id="c-partner"></label>
+  <button class="btn block" type="submit">Utwórz</button></form>
+  <div style="margin-top:12px"><button class="btn ghost block" data-act="logout">Wyloguj się</button></div></div>`;
+
+/* ============ render ============ */
+function render() {
+  if (state.modal) return; // nie przerysowuj pod otwartym formularzem
+  let html = '';
+  if (state.screen === 'loading') html = '<div class="auth muted">Ładowanie…</div>';
+  else if (state.screen === 'login') html = authView();
+  else if (state.screen === 'setup') html = setupView();
+  else {
+    const views = { summary: summaryView, expenses: expensesView, incomes: incomesView, yearly: yearlyView, settings: settingsView };
+    const badge = dueSoon().length;
+    html = `${DEMO ? '<div class="banner">Tryb podglądu – dane tylko w tej przeglądarce</div>' : ''}
+    <div class="shell"><main class="main">${views[state.view]()}</main>
+    <nav class="nav"><div class="brand">Budżet</div>${NAV.map(([k, l, i]) => `<button class="${state.view === k ? 'on' : ''}" data-act="nav" data-v="${k}">${ICONS[i]}<span>${l}</span>${k === 'yearly' && badge ? `<span class="badge">${badge}</span>` : ''}</button>`).join('')}</nav></div>`;
+  }
+  const y = window.scrollY;
+  $app.innerHTML = html; window.scrollTo(0, y);
+}
+let toastT;
+function toast(msg) { document.querySelector('.toast')?.remove(); const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 2600); }
+
+/* ============ zdarzenia ============ */
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const a = el.dataset.act, id = el.dataset.id;
+  const find = (c, i) => state.data[c].find(x => x.id === i);
+  if (a === 'auth-mode') { e.preventDefault(); state.authMode = state.authMode === 'login' ? 'register' : 'login'; state.authErr = ''; return render(); }
+  if (a === 'google') { try { await store.google(); } catch (er) { state.authErr = er.message; render(); } return; }
+  if (a === 'nav') { state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
+  if (a === 'person') { state.viewUid = el.dataset.uid; return render(); }
+  if (a === 'prev') { state.offset--; return render(); }
+  if (a === 'next') { state.offset++; return render(); }
+  if (a === 'add-expense') return openModal({ type: 'expense' });
+  if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
+  if (a === 'add-income') return openModal({ type: 'income', kind: el.dataset.kind });
+  if (a === 'edit-income') { const it = find('incomes', id); return openModal({ type: 'income', item: it, kind: it.kind }); }
+  if (a === 'add-yearly') return openModal({ type: 'yearly' });
+  if (a === 'edit-yearly') return openModal({ type: 'yearly', item: find('yearly', id) });
+  if (a === 'merge-tags') { if (allTags().length < 2) return toast('Potrzebne są co najmniej dwa hasztagi'); return openModal({ type: 'merge' }); }
+  if (a === 'close') { closeModal(); return render(); }
+  if (a === 'add-tag') { addTag(el.dataset.t); document.getElementById('tag-in').value = ''; return tagUI(); }
+  if (a === 'rm-tag') { state.formTags = state.formTags.filter(t => t !== el.dataset.t); return tagUI(); }
+  if (a === 'delete') {
+    if (!confirm('Na pewno usunąć?')) return;
+    const c = { expense: 'expenses', income: 'incomes', yearly: 'yearly' }[state.modal.type];
+    await store.remove(c, state.modal.item.id); closeModal(); return render();
+  }
+  if (a === 'end-income') { await store.update('incomes', state.modal.item.id, { endDate: todayISO() }); closeModal(); return render(); }
+  if (a === 'paid') { const y = state.modal.item, d = toDate(y.dueDate); await store.update('yearly', y.id, { dueDate: isoOf(d.getFullYear() + 1, d.getMonth(), d.getDate()) }); closeModal(); toast('Termin przesunięty o rok'); return render(); }
+  if (a === 'theme') { const v = el.dataset.v; v === 'auto' ? localStorage.removeItem('budzet-theme') : localStorage.setItem('budzet-theme', v); applyTheme(); return render(); }
+  if (a === 'save-settings') {
+    const name = document.getElementById('s-name').value.trim(), day = +document.getElementById('s-day').value;
+    if (name && name !== state.user.name) await store.setMyName(name);
+    await store.setFamily({ startDay: day }); toast('Zapisano'); return render();
+  }
+  if (a === 'invite') { const v = document.getElementById('s-invite').value.trim(); if (!v) return; await store.invite(v); toast('Dodano'); return render(); }
+  if (a === 'logout') return store.signOut();
+  if (a === 'demo-user') return store.switchUser(el.dataset.uid);
+  if (a === 'demo-reset') { if (confirm('Przywrócić dane przykładowe?')) store.resetDemo(); }
+});
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault();
+  const t = f.dataset.form;
+  if (t === 'auth') {
+    const mail = document.getElementById('a-mail').value.trim(), pass = document.getElementById('a-pass').value;
+    try { state.authErr = ''; state.authMode === 'register' ? await store.register(mail, pass) : await store.login(mail, pass); }
+    catch (er) { state.authErr = ({ 'auth/invalid-credential': 'Zły e-mail lub hasło', 'auth/email-already-in-use': 'To konto już istnieje – zaloguj się', 'auth/weak-password': 'Hasło za krótkie (min. 6 znaków)' })[er.code] || er.message; render(); }
+    return;
+  }
+  if (t === 'setup') { state.user.name = document.getElementById('c-me').value.trim(); return store.createFamily(document.getElementById('c-name').value.trim(), document.getElementById('c-partner').value.trim()); }
+  submitForm(t);
+});
+document.addEventListener('input', e => { if (e.target.id === 'tag-in') tagUI(); });
+document.addEventListener('keydown', e => {
+  if (e.target.id !== 'tag-in') return;
+  if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(e.target.value); e.target.value = ''; tagUI(); }
+  else if (e.key === 'Backspace' && !e.target.value && state.formTags.length) { state.formTags.pop(); tagUI(); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
+function applyTheme() {
+  const t = localStorage.getItem('budzet-theme');
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+}
+applyTheme();
+
+/* ============ start ============ */
+(async () => {
+  store = DEMO ? demoStore() : firebaseStore();
+  if (DEMO) store.subscribe(onData);
+  render();
+  try { await store.init(); } catch (e) { $app.innerHTML = `<div class="auth"><h1>Błąd</h1><p>${esc(e.message)}</p></div>`; }
+})();
