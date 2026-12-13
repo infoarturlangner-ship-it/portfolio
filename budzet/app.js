@@ -180,6 +180,12 @@ function firebaseStore() {
           try { const r = await F.getDocsFromServer(qy); out.push(name + ': ' + r.size + ' dok.' + (r.size ? ' id=' + r.docs.map(d => d.id).join(',') : '')); }
           catch (e) { out.push(name + ': BŁĄD ' + (e.code || '') + ' ' + e.message); }
         }
+        for (const id of ['EAgSmjIbk4VooT2FBLC7', 'EAgSmjlbk4VooT2FBLC7']) {
+          try {
+            const d = await F.getDocFromServer(F.doc(db, 'families', id));
+            out.push('bezpośrednio ' + id + ': ' + (d.exists() ? 'jest; allowedEmails=' + JSON.stringify(d.data().allowedEmails) + ' kody=' + (d.data().allowedEmails || []).map(x => x.length).join(',') : 'brak'));
+          } catch (e) { out.push('bezpośrednio ' + id + ': BŁĄD ' + (e.code || '') + ' ' + e.message); }
+        }
       } catch (e) { out.push('BŁĄD: ' + e.message); }
       return out.join('\n');
     },
