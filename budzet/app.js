@@ -146,7 +146,9 @@ function firebaseStore() {
         unsubs.forEach(f => f()); unsubs = [];
         if (!u) { state.user = null; state.family = null; state.screen = 'login'; return render(); }
         state.user = { uid: u.uid, email: u.email.toLowerCase(), name: u.displayName || u.email.split('@')[0] };
-        const q = await F.getDocs(F.query(F.collection(db, 'families'), F.where('allowedEmails', 'array-contains', state.user.email)));
+        let q;
+        try { q = await F.getDocsFromServer(F.query(F.collection(db, 'families'), F.where('allowedEmails', 'array-contains', state.user.email))); }
+        catch (er) { state.screen = 'error'; state.authErr = `${er.code || 'błąd'}: ${er.message}`; return render(); }
         if (q.empty) { state.screen = 'setup'; return render(); }
         famRef = q.docs[0].ref;
         let first = true;
@@ -486,7 +488,11 @@ function authView() {
   <button class="btn ghost block" style="margin-top:10px" data-act="google">Zaloguj przez Google</button>
   <p class="small muted" style="text-align:center;margin-top:20px"><a href="#" data-act="auth-mode" style="color:var(--green);font-weight:600">${reg ? 'Mam już konto' : 'Pierwsze logowanie? Załóż konto'}</a></p></div>`;
 }
-const setupView = () => `<div class="auth"><h1>Witaj!</h1><p class="muted" style="margin:6px 0 24px">Nie ma jeszcze rodziny powiązanej z ${esc(state.user.email)}. Załóż ją teraz (zrób to tylko Ty, druga osoba dołączy przez zaproszenie).</p>
+const errorView = () => `<div class="auth"><h1>Coś poszło nie tak</h1><p class="muted" style="margin:6px 0 16px">Nie udało się wczytać rodziny dla ${esc(state.user?.email)}.</p>
+  <p class="small" style="word-break:break-word">${esc(state.authErr)}</p>
+  <button class="btn block" data-act="reload">Spróbuj ponownie</button>
+  <div style="margin-top:12px"><button class="btn ghost block" data-act="logout">Wyloguj się</button></div></div>`;
+const setupView = () => `<div class="auth"><h1>Witaj!</h1><p class="muted" style="margin:6px 0 24px">Nie ma jeszcze rodziny powiązanej z adresem <b>${esc(state.user.email)}</b>. <b>Jeśli rodzina już istnieje</b>, wyloguj się i zaloguj właściwym adresem, nie zakładaj nowej. Jeśli to Twoje pierwsze uruchomienie, załóż ją teraz (druga osoba dołączy przez zaproszenie).</p>
   <form data-form="setup"><label class="field"><span>Imię (jak ma Cię widzieć rodzina)</span><input type="text" id="c-me" value="${esc(state.user.name)}" required></label>
   <label class="field"><span>Nazwa rodziny</span><input type="text" id="c-name" value="Nasza rodzina" required></label>
   <label class="field"><span>E-mail drugiej osoby (opcjonalnie, można później)</span><input type="email" id="c-partner"></label>
@@ -500,6 +506,7 @@ function render() {
   if (state.screen === 'loading') html = '<div class="splash"><img src="icon-512.png" alt="" width="112" height="112"><div class="serif">Budżet</div></div>';
   else if (state.screen === 'login') html = authView();
   else if (state.screen === 'setup') html = setupView();
+  else if (state.screen === 'error') html = errorView();
   else {
     const views = { summary: summaryView, expenses: expensesView, incomes: incomesView, yearly: yearlyView, settings: settingsView, snake: snakeView };
     const badge = dueSoon().length;
@@ -555,6 +562,7 @@ document.addEventListener('click', async e => {
     await store.setFamily({ startDay: day }); toast('Zapisano'); return render();
   }
   if (a === 'invite') { const v = document.getElementById('s-invite').value.trim(); if (!v) return; await store.invite(v); toast('Dodano'); return render(); }
+  if (a === 'reload') return location.reload();
   if (a === 'logout') return store.signOut();
   if (a === 'demo-user') return store.switchUser(el.dataset.uid);
   if (a === 'demo-reset') { if (confirm('Przywrócić dane przykładowe?')) store.resetDemo(); }
