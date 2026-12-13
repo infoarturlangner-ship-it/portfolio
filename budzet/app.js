@@ -53,7 +53,13 @@ const incomesIn = p => state.data.incomes.filter(i => i.recurring
   ? (i.date < p.end && (!i.endDate || i.endDate >= p.start))
   : inPeriod(i.date, p));
 const expensesIn = p => state.data.expenses.filter(e => inPeriod(e.date, p));
-const fixedIn = p => state.data.fixed.filter(f => f.date < p.end && (!f.endDate || f.endDate >= p.start));
+// numer okresu rozliczeniowego (rok*12 + miesiąc), do liczenia „co ile miesięcy”
+const periodIdx = iso => { const [y, m, d] = iso.split('-').map(Number); return y * 12 + (d >= startDay() ? m - 1 : m - 2); };
+const EVERY = [[1, 'Co miesiąc'], [2, 'Co 2 miesiące'], [3, 'Co 3 miesiące'], [6, 'Co 6 miesięcy']];
+const everyLabel = n => (EVERY.find(e => e[0] === (n || 1)) || EVERY[0])[1].toLowerCase();
+const fixedDue = (f, p) => { const k = periodIdx(p.start) - periodIdx(f.date); return k >= 0 && k % (f.every || 1) === 0; };
+const fixedActive = p => state.data.fixed.filter(f => f.date < p.end && (!f.endDate || f.endDate >= p.start)).map(f => ({ ...f, due: fixedDue(f, p) }));
+const fixedIn = p => fixedActive(p).filter(f => f.due);
 // wydatki zmienne + stałe miesięczne obowiązujące w okresie
 const allExpensesIn = p => [...expensesIn(p), ...fixedIn(p).map(f => ({ ...f, isFixed: true }))];
 const sum = (arr, f = x => x.amount) => arr.reduce((a, x) => a + (+f(x) || 0), 0);
@@ -295,17 +301,17 @@ function fixedRow(f) {
   return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-fixed" data-id="${f.id}"` : ''}>
     <div class="mid"><div class="t">${esc(f.name)}</div>
     ${f.tags?.length ? `<div class="tags">${f.tags.map(t => tagHtml(t)).join('')}</div>` : ''}
-    ${f.endDate ? `<div class="small muted">do ${fmtShort(f.endDate)}</div>` : ''}</div>
-    <div class="amt num neg">−${fmtMoney(f.amount)}</div></${mine ? 'button' : 'div'}>`;
+    <div class="small muted">${everyLabel(f.every)}${f.endDate ? ' · do ' + fmtShort(f.endDate) : ''}${f.due === false ? ' · w tym okresie bez płatności' : ''}</div></div>
+    <div class="amt num ${f.due === false ? 'muted' : 'neg'}">${f.due === false ? '' : '−'}${fmtMoney(f.amount)}</div></${mine ? 'button' : 'div'}>`;
 }
 function expensesView() {
   const p = currentPeriod(), uid = viewUid();
   const list = expensesIn(p).filter(e => e.owner === uid).sort((a, b) => b.date.localeCompare(a.date));
-  const fixed = fixedIn(p).filter(f => f.owner === uid);
+  const fixed = fixedActive(p).filter(f => f.owner === uid);
   const groups = {}; list.forEach(e => (groups[e.date] ||= []).push(e));
   return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
-    <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed))}</b></div>
-    ${fixed.length || uid === me() ? `<h2>Stałe co miesiąc · ${fmtMoney(sum(fixed))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
+    <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed.filter(f => f.due)))}</b></div>
+    ${fixed.length || uid === me() ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
       ${uid === me() ? '<button class="btn ghost small" style="margin-top:10px" data-act="add-fixed">+ Stały wydatek</button>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
     ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
       : '<div class="empty">Brak wydatków w tym okresie.</div>'}
@@ -471,11 +477,12 @@ function renderModal() {
     <label class="check"><input type="checkbox" id="f-rec" ${it.id ? (it.recurring ? 'checked' : '') : 'checked'}> Powtarzaj co miesiąc</label>
     <label class="field"><span>Od kiedy / data wpływu</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
   if (m.type === 'fixed') body = `<h3>${it.id ? 'Edytuj stały wydatek' : 'Nowy stały wydatek'}</h3>
-    <p class="muted small" style="margin-top:-8px">Kwota, która co miesiąc jest taka sama (czynsz, rata, przedszkole). Zmienne rachunki dodawaj zwykłym wydatkiem.</p>
+    <p class="muted small" style="margin-top:-8px">Kwota, która jest zawsze taka sama (czynsz, rata, przedszkole). Zmienne rachunki dodawaj zwykłym wydatkiem.</p>
     <label class="field"><span>Nazwa</span><input type="text" id="f-name" value="${esc(it.name || '')}" placeholder="np. Czynsz" required></label>
-    <label class="field"><span>Kwota miesięczna (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
+    <label class="field"><span>Kwota jednej płatności (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
+    <label class="field"><span>Jak często</span><select id="f-every">${EVERY.map(([n, l]) => `<option value="${n}" ${n === (it.every || 1) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     ${tagField()}
-    <label class="field"><span>Obowiązuje od</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
+    <label class="field"><span>Data pierwszej płatności</span><input type="date" id="f-date" value="${it.date || todayISO()}"></label>`;
   if (m.type === 'yearly') body = `<h3>${it.id ? 'Edytuj opłatę roczną' : 'Nowa opłata roczna'}</h3>
     <label class="field"><span>Nazwa</span><input type="text" id="f-name" value="${esc(it.name || '')}" placeholder="np. OC samochodu" required></label>
     <label class="field"><span>Kwota roczna (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
@@ -515,7 +522,7 @@ async function submitForm(type) {
       it.id ? await store.update('incomes', it.id, o) : await store.add('incomes', o);
     }
     if (type === 'fixed') {
-      const o = { amount, name: g('f-name').trim(), date: g('f-date') || todayISO(), tags: [...state.formTags] };
+      const o = { amount, name: g('f-name').trim(), date: g('f-date') || todayISO(), every: +g('f-every') || 1, tags: [...state.formTags] };
       it.id ? await store.update('fixed', it.id, o) : await store.add('fixed', o);
     }
     if (type === 'yearly') {
