@@ -1,0 +1,27 @@
+name: Publikacja budżetu (Firebase)
+
+on:
+  push:
+    branches: [ccr-699d8a4e-4d6oyt]
+    paths: ['budzet/**', '.github/workflows/deploy-budzet.yml']
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: budzet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Klucz do Firebase
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+      - name: Publikacja (strona i reguły bazy; dane nie są ruszane)
+        run: npx --yes firebase-tools@latest deploy --only hosting,firestore:rules --project budzet-domowy-f1b2f --non-interactive
