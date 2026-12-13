@@ -33,7 +33,7 @@ const INCOME_TYPES = ['Umowa o pracę (netto)', 'Działalność – mały ZUS', 
 const state = {
   ready: false, screen: 'loading', user: null, family: null,
   data: { incomes: [], expenses: [], yearly: [], fixed: [] },
-  view: 'summary', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
+  view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
 };
 let store;
 
@@ -217,21 +217,45 @@ function personSwitch() {
 }
 const periodBar = () => { const p = currentPeriod(); return `<div class="period"><button data-act="prev" aria-label="Poprzedni">‹</button><div class="lab">${periodLabel(p)}${state.offset === 0 ? ' · teraz' : ''}</div><button data-act="next" aria-label="Następny">›</button></div>`; };
 
+const PIE_HUES = [152, 18, 262, 42, 200, 336, 96];
+const sliceColor = (t, i) => (t === 'bez tagu' || t === 'pozostałe' || i > 6) ? 'var(--muted)' : `hsl(${PIE_HUES[i]} 42% 52%)`;
+function scopeSwitch() {
+  const ms = members(); if (ms.length < 2) return '';
+  return `<div class="seg" style="margin:14px 0 0">
+    <button class="${state.scope === 'all' ? 'on' : ''}" data-act="scope" data-s="all">Razem</button>
+    ${ms.map(m => `<button class="${state.scope === m.uid ? 'on' : ''}" data-act="scope" data-s="${m.uid}">${esc(m.name)}${m.uid === me() ? ' (Ty)' : ''}</button>`).join('')}</div>`;
+}
+function donutSvg(rows, total) {
+  const R = 70, C = 2 * Math.PI * R; let off = 0;
+  const arcs = rows.map(([t, v], i) => {
+    const len = v / total * C;
+    const a = `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${sliceColor(t, i)}" stroke-width="30" stroke-dasharray="${Math.max(len - 2, 0.5)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"/>`;
+    off += len; return a;
+  }).join('');
+  return `<svg viewBox="0 0 200 200" class="donut" role="img" aria-label="Wykres kołowy wydatków">${arcs}
+    <text x="100" y="98" text-anchor="middle" class="serif" font-size="21" fill="var(--ink)">${esc(fmtMoney(total))}</text>
+    <text x="100" y="118" text-anchor="middle" font-size="11" fill="var(--muted)">wydatki</text></svg>`;
+}
 function summaryView() {
-  const p = currentPeriod(), inc = incomesIn(p), exp = allExpensesIn(p);
-  const yearlyMonthly = sum(state.data.yearly, y => y.amount / 12);
+  const p = currentPeriod(), ms = members();
+  if (state.scope !== 'all' && !state.family.members[state.scope]) state.scope = 'all';
+  const sc = state.scope, own = x => sc === 'all' || x.owner === sc;
+  const inc = incomesIn(p).filter(own), exp = allExpensesIn(p).filter(own);
+  const yearlyMonthly = sum(state.data.yearly.filter(own), y => y.amount / 12);
   const tin = sum(inc), tout = sum(exp), left = tin - tout - yearlyMonthly;
-  const ms = members();
+  // wydatek z kilkoma tagami dzielimy po równo, żeby procenty sumowały się do 100%
   const byTag = {};
-  exp.forEach(e => (e.tags?.length ? e.tags : ['bez tagu']).forEach(t => byTag[t] = (byTag[t] || 0) + e.amount));
+  exp.forEach(e => { const ts = e.tags?.length ? e.tags : ['bez tagu']; ts.forEach(t => byTag[t] = (byTag[t] || 0) + e.amount / ts.length); });
   const tagRows = Object.entries(byTag).sort((a, b) => b[1] - a[1]);
-  const maxT = tagRows[0]?.[1] || 1;
-  const soon = dueSoon();
+  const pie = tagRows.length > 7 ? [...tagRows.slice(0, 6), ['pozostałe', sum(tagRows.slice(6), r => r[1])]] : tagRows;
+  const soon = dueSoon().filter(own);
+  const who = sc === 'all' ? 'Razem' : esc(nameOf(sc));
   return `
     <div class="head"><h1>Podsumowanie</h1></div>
     ${periodBar()}
+    ${scopeSwitch()}
     <div class="card hero" style="margin-top:14px">
-      <div class="label">Zostaje po odłożeniu na opłaty roczne</div>
+      <div class="label">${who}: zostaje po odłożeniu na opłaty roczne</div>
       <div class="big serif num ${left < 0 ? 'neg' : ''}">${fmtMoney(left)}</div>
       <div class="label">z wpływów ${fmtMoney(tin)}</div>
     </div>
@@ -241,17 +265,20 @@ function summaryView() {
       <div class="stat"><div class="l">Odłożyć na roczne</div><div class="v num">${fmtMoney(yearlyMonthly)}</div></div>
     </div>
     ${soon.length ? `<h2>Zbliżające się opłaty</h2><div class="list">${soon.map(yearRow).join('')}</div>` : ''}
-    <h2>Osobno</h2>
-    <div class="list">${ms.map(m => {
-      const i = sum(inc.filter(x => x.owner === m.uid)), o = sum(exp.filter(x => x.owner === m.uid));
-      return `<div class="row"><div class="avatar">${initial(m.name)}</div><div class="mid"><div class="t">${esc(m.name)}</div>
-        <div class="small muted num">wpływy ${fmtMoney(i)} · wydał(a) ${fmtMoney(o)}</div></div></div>`;
-    }).join('')}</div>
-    <h2>Na co idą pieniądze</h2>
-    ${tagRows.length ? `<div class="card split">${tagRows.map(([t, v]) => `<div>
-      <div style="display:flex;justify-content:space-between;align-items:center">${t === 'bez tagu' ? '<span class="muted small">bez tagu</span>' : tagHtml(t)}<b class="num">${fmtMoney(v)}</b></div>
-      <div class="bar"><i style="width:${Math.max(3, v / maxT * 100)}%"></i></div></div>`).join('')}
-      <div class="small muted">Wydatek z kilkoma tagami liczy się przy każdym z nich.</div></div>`
+    ${sc === 'all' && ms.length > 1 ? `<h2>Osobno</h2><div class="list">${ms.map(m => {
+      const i = sum(incomesIn(p).filter(x => x.owner === m.uid)), o = sum(allExpensesIn(p).filter(x => x.owner === m.uid));
+      return `<button class="row" data-act="scope" data-s="${m.uid}"><div class="avatar">${initial(m.name)}</div><div class="mid"><div class="t">${esc(m.name)}</div>
+        <div class="small muted num">wpływy ${fmtMoney(i)} · wydatki ${fmtMoney(o)}</div></div></button>`;
+    }).join('')}</div>` : ''}
+    <h2>Na co idą pieniądze · ${who}</h2>
+    ${tagRows.length ? `<div class="card">
+      <div class="donut-wrap">${donutSvg(pie, tout)}</div>
+      <div class="split" style="margin-top:18px">${tagRows.map(([t, v], i) => `<div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span style="display:flex;align-items:center;gap:8px"><i class="dot" style="background:${sliceColor(t, pie === tagRows || i < 6 ? i : 9)}"></i>${t === 'bez tagu' ? '<span class="muted small">bez tagu</span>' : tagHtml(t)}</span>
+          <span class="num small"><b>${(v / tout * 100).toFixed(v / tout < 0.1 ? 1 : 0)}%</b> · ${fmtMoney(v)}</span></div>
+        <div class="bar"><i style="width:${Math.max(2, v / tout * 100)}%;background:${sliceColor(t, pie === tagRows || i < 6 ? i : 9)}"></i></div></div>`).join('')}
+      <div class="small muted">Wydatek z kilkoma hasztagami dzieli się po równo między nie.</div></div></div>`
       : '<div class="card empty">Brak wydatków w tym okresie</div>'}`;
 }
 
@@ -556,6 +583,7 @@ document.addEventListener('click', async e => {
   if (a === 'snake-toggle') return snakeToggle();
   if (a === 'snake-dir') return snakeSetDir(el.dataset.d);
   if (a === 'nav') { snakeStop(); state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
+  if (a === 'scope') { state.scope = el.dataset.s; return render(); }
   if (a === 'person') { state.viewUid = el.dataset.uid; return render(); }
   if (a === 'prev') { state.offset--; return render(); }
   if (a === 'next') { state.offset++; return render(); }
