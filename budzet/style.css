@@ -139,3 +139,8 @@ input:focus, select:focus { border-color: var(--green); }
 
 .splash { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: var(--green); font-size: 28px; }
 .splash img { border-radius: 26px; box-shadow: var(--shadow); }
+
+.dpad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-areas: '. up .' 'left down right'; gap: 8px; justify-content: center; margin-top: 16px; }
+.dpad button { height: 56px; border-radius: 16px; border: 1px solid var(--line); background: var(--card); font-size: 20px; color: var(--green); }
+.dpad button:nth-child(1) { grid-area: up; } .dpad button:nth-child(2) { grid-area: left; } .dpad button:nth-child(3) { grid-area: down; } .dpad button:nth-child(4) { grid-area: right; }
+.dpad button:active { background: var(--green-soft); }

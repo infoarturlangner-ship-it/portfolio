@@ -307,6 +307,8 @@ function settingsView() {
     </div>
     <h2>Wygląd</h2>
     <div class="seg">${[['auto', 'Automatyczny'], ['light', 'Jasny'], ['dark', 'Ciemny']].map(([k, l]) => `<button class="${theme === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>
+    <h2>Przerwa</h2>
+    <button class="btn ghost small" data-act="open-snake">🐍 Zagraj w Snake</button>
     <h2>Hasztagi</h2>
     <div class="card"><div class="tags" style="margin:0 0 12px">${allTags().map(t => tagHtml(t)).join('') || '<span class="muted">Brak</span>'}</div>
       <button class="btn ghost small" data-act="merge-tags">Połącz dwa hasztagi</button></div>
@@ -317,6 +319,69 @@ function settingsView() {
       <label class="field"><span>E-mail (to samo konto Google lub e-mail, którego użyje do rejestracji)</span><input type="email" id="s-invite" placeholder="zona@example.com"></label>
       <button class="btn ghost small" data-act="invite">Dodaj</button></div>
       <div style="margin-top:22px"><button class="btn ghost block" data-act="logout">Wyloguj się</button></div>`}`;
+}
+
+/* ============ Snake ============ */
+const snake = { timer: null, s: [], d: { x: 1, y: 0 }, nd: { x: 1, y: 0 }, f: null, score: 0, over: false, running: false, N: 16 };
+const DIRS = { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } };
+const snakeBest = () => +localStorage.getItem('budzet-snake-best') || 0;
+function snakeFood() {
+  let f; do { f = { x: Math.floor(Math.random() * snake.N), y: Math.floor(Math.random() * snake.N) }; }
+  while (snake.s.some(p => p.x === f.x && p.y === f.y)); snake.f = f;
+}
+function snakeReset() {
+  snake.s = [{ x: 8, y: 8 }, { x: 7, y: 8 }, { x: 6, y: 8 }]; snake.d = snake.nd = { x: 1, y: 0 };
+  snake.score = 0; snake.over = false; snake.running = false; snakeFood();
+}
+function snakeStop() { clearInterval(snake.timer); snake.timer = null; snake.running = false; }
+function snakeSetDir(name) {
+  const n = DIRS[name]; if (!n) return;
+  if (n.x === -snake.d.x && n.y === -snake.d.y) return; // zakaz zawracania
+  snake.nd = n; if (!snake.running && !snake.over) snakeToggle();
+}
+function snakeToggle() {
+  if (snake.over) snakeReset();
+  if (snake.running) { snakeStop(); } else { snake.running = true; clearInterval(snake.timer); snake.timer = setInterval(snakeTick, 130); }
+  snakeUI();
+}
+function snakeTick() {
+  if (state.view !== 'snake' || !document.getElementById('snake')) return snakeStop();
+  if (snake.running) {
+    snake.d = snake.nd;
+    const h = { x: snake.s[0].x + snake.d.x, y: snake.s[0].y + snake.d.y }, N = snake.N;
+    const eat = h.x === snake.f.x && h.y === snake.f.y;
+    const body = eat ? snake.s : snake.s.slice(0, -1);
+    if (h.x < 0 || h.y < 0 || h.x >= N || h.y >= N || body.some(p => p.x === h.x && p.y === h.y)) {
+      snake.over = true; snakeStop();
+      if (snake.score > snakeBest()) localStorage.setItem('budzet-snake-best', snake.score);
+    } else {
+      snake.s.unshift(h);
+      if (eat) { snake.score++; snakeFood(); } else snake.s.pop();
+    }
+  }
+  snakeUI();
+}
+function snakeUI() {
+  const c = document.getElementById('snake'); if (!c) return;
+  const g = c.getContext('2d'), N = snake.N, u = c.width / N, css = getComputedStyle(document.documentElement);
+  const col = n => css.getPropertyValue(n).trim();
+  g.fillStyle = col('--bg'); g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = col('--line');
+  for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if ((x + y) % 2) g.fillRect(x * u, y * u, u, u);
+  const rr = (x, y, r, f) => { g.fillStyle = f; g.beginPath(); g.roundRect(x * u + 2, y * u + 2, u - 4, u - 4, r); g.fill(); };
+  rr(snake.f.x, snake.f.y, u / 2, col('--terra'));
+  snake.s.forEach((p, i) => rr(p.x, p.y, 8, i ? col('--green') : col('--ink')));
+  if (snake.over) { g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#fff'; g.font = '600 56px "DM Sans", sans-serif'; g.textAlign = 'center'; g.fillText('Koniec gry', c.width / 2, c.height / 2); }
+  const set = (id, t) => { const e = document.getElementById(id); if (e) e.textContent = t; };
+  set('sn-score', snake.score); set('sn-best', Math.max(snakeBest(), snake.score));
+  set('sn-btn', snake.over ? 'Zagraj ponownie' : snake.running ? 'Pauza' : 'Start');
+}
+function snakeView() {
+  return `<div class="head"><h1>Snake</h1><button class="btn ghost small" data-act="snake-back">‹ Wróć</button></div>
+    <div class="card" style="display:flex;justify-content:space-between;margin-bottom:12px"><span>Wynik <b id="sn-score" class="num">0</b></span><span class="muted">Rekord <b id="sn-best" class="num">0</b></span></div>
+    <canvas id="snake" width="640" height="640" style="width:100%;max-width:420px;aspect-ratio:1;display:block;margin:0 auto;border-radius:20px;border:1px solid var(--line);touch-action:none"></canvas>
+    <div class="dpad"><button data-act="snake-dir" data-d="up" aria-label="Góra">▲</button><button data-act="snake-dir" data-d="left" aria-label="Lewo">◀</button><button data-act="snake-dir" data-d="down" aria-label="Dół">▼</button><button data-act="snake-dir" data-d="right" aria-label="Prawo">▶</button></div>
+    <button class="btn block" id="sn-btn" data-act="snake-toggle" style="margin-top:14px">Start</button>`;
 }
 
 const fab = (label, act) => `<button class="fab" data-act="${act}">${ICONS.plus}${label}</button>`;
@@ -436,7 +501,7 @@ function render() {
   else if (state.screen === 'login') html = authView();
   else if (state.screen === 'setup') html = setupView();
   else {
-    const views = { summary: summaryView, expenses: expensesView, incomes: incomesView, yearly: yearlyView, settings: settingsView };
+    const views = { summary: summaryView, expenses: expensesView, incomes: incomesView, yearly: yearlyView, settings: settingsView, snake: snakeView };
     const badge = dueSoon().length;
     html = `${DEMO ? '<div class="banner">Tryb podglądu – dane tylko w tej przeglądarce</div>' : ''}
     <div class="shell"><main class="main">${views[state.view]()}</main>
@@ -444,6 +509,7 @@ function render() {
   }
   const y = window.scrollY;
   $app.innerHTML = html; window.scrollTo(0, y);
+  if (state.view === 'snake' && state.screen === 'app') snakeUI();
 }
 let toastT;
 function toast(msg) { document.querySelector('.toast')?.remove(); const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 2600); }
@@ -455,7 +521,11 @@ document.addEventListener('click', async e => {
   const find = (c, i) => state.data[c].find(x => x.id === i);
   if (a === 'auth-mode') { e.preventDefault(); state.authMode = state.authMode === 'login' ? 'register' : 'login'; state.authErr = ''; return render(); }
   if (a === 'google') { try { await store.google(); } catch (er) { state.authErr = er.message; render(); } return; }
-  if (a === 'nav') { state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
+  if (a === 'open-snake') { snakeReset(); state.view = 'snake'; return render(); }
+  if (a === 'snake-back') { snakeStop(); state.view = 'settings'; return render(); }
+  if (a === 'snake-toggle') return snakeToggle();
+  if (a === 'snake-dir') return snakeSetDir(el.dataset.d);
+  if (a === 'nav') { snakeStop(); state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
   if (a === 'person') { state.viewUid = el.dataset.uid; return render(); }
   if (a === 'prev') { state.offset--; return render(); }
   if (a === 'next') { state.offset++; return render(); }
@@ -507,6 +577,18 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(e.target.value); e.target.value = ''; tagUI(); }
   else if (e.key === 'Backspace' && !e.target.value && state.formTags.length) { state.formTags.pop(); tagUI(); }
 });
+document.addEventListener('keydown', e => {
+  if (state.view !== 'snake' || state.modal) return;
+  const k = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', w: 'up', s: 'down', a: 'left', d: 'right' }[e.key];
+  if (k) { e.preventDefault(); snakeSetDir(k); } else if (e.key === ' ') { e.preventDefault(); snakeToggle(); }
+});
+let swipe = null;
+document.addEventListener('touchstart', e => { if (e.target.id === 'snake') swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (!swipe) return; const t = e.changedTouches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y; swipe = null;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+  snakeSetDir(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+}, { passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
 
 function applyTheme() {
