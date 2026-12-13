@@ -432,7 +432,7 @@ const setupView = () => `<div class="auth"><h1>Witaj!</h1><p class="muted" style
 function render() {
   if (state.modal) return; // nie przerysowuj pod otwartym formularzem
   let html = '';
-  if (state.screen === 'loading') html = '<div class="auth muted">Ładowanie…</div>';
+  if (state.screen === 'loading') html = '<div class="splash"><img src="icon-512.png" alt="" width="112" height="112"><div class="serif">Budżet</div></div>';
   else if (state.screen === 'login') html = authView();
   else if (state.screen === 'setup') html = setupView();
   else {
