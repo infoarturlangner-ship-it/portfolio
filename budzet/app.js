@@ -122,6 +122,7 @@ function demoStore() {
     async invite() { toast('W trybie podglądu zaproszenia są wyłączone'); },
     switchUser(uid) { localStorage.setItem('budzet-demo-me', uid); state.user = { uid, name: get().family.members[uid] }; state.viewUid = null; emit(); },
     resetDemo() { localStorage.removeItem(KEY); seed(); emit(); },
+    async diag() { return 'Tryb podglądu'; },
     async signOut() { toast('W trybie podglądu nie ma logowania'); }
   };
 }
@@ -166,6 +167,21 @@ function firebaseStore() {
           render();
         }));
       });
+    },
+    async diag() {
+      const out = [], u = auth.currentUser;
+      try {
+        const t = await u.getIdTokenResult(true);
+        const em = t.claims.email || '(brak)';
+        out.push('uid: ' + u.uid, 'email konta: ' + u.email, 'email w tokenie: ' + em, 'dostawca: ' + t.signInProvider, 'zweryfikowany: ' + t.claims.email_verified);
+        for (const [name, qy] of [
+          ['zapytanie po e-mailu', F.query(F.collection(db, 'families'), F.where('allowedEmails', 'array-contains', String(em).toLowerCase()))],
+          ['wszystkie rodziny', F.collection(db, 'families')]]) {
+          try { const r = await F.getDocsFromServer(qy); out.push(name + ': ' + r.size + ' dok.' + (r.size ? ' id=' + r.docs.map(d => d.id).join(',') : '')); }
+          catch (e) { out.push(name + ': BŁĄD ' + (e.code || '') + ' ' + e.message); }
+        }
+      } catch (e) { out.push('BŁĄD: ' + e.message); }
+      return out.join('\n');
     },
     async login(email, pass) { await A.signInWithEmailAndPassword(auth, email, pass); },
     async register(email, pass) { await A.createUserWithEmailAndPassword(auth, email, pass); },
@@ -497,6 +513,7 @@ const setupView = () => `<div class="auth"><h1>Witaj!</h1><p class="muted" style
   <label class="field"><span>Nazwa rodziny</span><input type="text" id="c-name" value="Nasza rodzina" required></label>
   <label class="field"><span>E-mail drugiej osoby (opcjonalnie, można później)</span><input type="email" id="c-partner"></label>
   <button class="btn block" type="submit">Utwórz</button></form>
+  <div style="margin-top:12px"><button class="btn ghost block" data-act="diag">Diagnostyka</button><pre id="diag" class="small" style="white-space:pre-wrap;word-break:break-word"></pre></div>
   <div style="margin-top:12px"><button class="btn ghost block" data-act="logout">Wyloguj się</button></div></div>`;
 
 /* ============ render ============ */
@@ -562,6 +579,7 @@ document.addEventListener('click', async e => {
     await store.setFamily({ startDay: day }); toast('Zapisano'); return render();
   }
   if (a === 'invite') { const v = document.getElementById('s-invite').value.trim(); if (!v) return; await store.invite(v); toast('Dodano'); return render(); }
+  if (a === 'diag') { el.textContent = 'Sprawdzam…'; const t = await store.diag(); el.textContent = 'Diagnostyka'; document.getElementById('diag').textContent = t; return; }
   if (a === 'reload') return location.reload();
   if (a === 'logout') return store.signOut();
   if (a === 'demo-user') return store.switchUser(el.dataset.uid);
