@@ -375,7 +375,8 @@ function settingsView() {
       <div class="seg">${members().map(m => `<button class="${m.uid === me() ? 'on' : ''}" data-act="demo-user" data-uid="${m.uid}">${esc(m.name)}</button>`).join('')}</div>
       <div style="margin-top:12px"><button class="btn danger small" data-act="demo-reset">Przywróć przykładowe dane</button></div></div>`
       : `<h2>Zaproś osobę</h2><div class="card"><div class="small muted" style="margin-bottom:6px">Osoby z dostępem (w nawiasie liczba znaków adresu):</div>
-      ${(f.allowedEmails || []).map(e => `<div class="small num" style="margin-bottom:4px;word-break:break-all">${esc(e)} <span class="muted">(${[...e].length})</span>${cleanEmail(e) !== e ? ' <b class="neg">⚠ niepoprawne znaki</b>' : ''}</div>`).join('')}
+      ${(f.allowedEmails || []).map(e => `<div class="small num" style="margin-bottom:4px;word-break:break-all">${esc(e)} <span class="muted">(${[...e].length})</span>${cleanEmail(e) !== e ? ' <b class="neg">⚠ niepoprawne znaki</b>' : ''}
+        ${cleanEmail(e) === cleanEmail(state.user.email) ? '<span class="muted">· to Ty</span>' : `<button class="btn danger small" style="margin-left:6px;padding:4px 10px;min-height:28px" data-act="rm-email" data-e="${esc(e)}">Usuń</button>`}</div>`).join('')}
       <button class="btn ghost small" style="margin:8px 0 14px" data-act="fix-emails">Napraw listę adresów</button>
       <label class="field"><span>E-mail (to samo konto Google lub e-mail, którego użyje do rejestracji)</span><input type="email" id="s-invite" placeholder="zona@example.com"></label>
       <button class="btn ghost small" data-act="invite">Dodaj</button></div>
@@ -622,6 +623,13 @@ document.addEventListener('click', async e => {
     const name = document.getElementById('s-name').value.trim(), day = +document.getElementById('s-day').value;
     if (name && name !== state.user.name) await store.setMyName(name);
     await store.setFamily({ startDay: day }); toast('Zapisano'); return render();
+  }
+  if (a === 'rm-email') {
+    const e = el.dataset.e;
+    if (cleanEmail(e) === cleanEmail(state.user.email)) return toast('Nie można usunąć własnego adresu');
+    if (!confirm('Usunąć dostęp dla ' + e + '?')) return;
+    try { await store.setFamily({ allowedEmails: (state.family.allowedEmails || []).filter(x => x !== e) }); toast('Usunięto'); } catch (er) { toast('Nie udało się: ' + er.message); }
+    return render();
   }
   if (a === 'fix-emails') {
     const list = [...new Set((state.family.allowedEmails || []).map(cleanEmail).filter(Boolean))];
