@@ -123,6 +123,7 @@ function demoStore() {
     },
     subscribe(cb) { subs.push(cb); cb(get()); },
     async add(col, obj) { const d = get(); d[col].push({ ...obj, id: 'x' + Math.random().toString(36).slice(2, 9), owner: me() }); save(d); emit(); },
+    async addMany(col, arr) { const d = get(); arr.forEach(o => d[col].push({ ...o, id: 'x' + Math.random().toString(36).slice(2, 9), owner: me() })); save(d); emit(); },
     async update(col, id, obj) { const d = get(); const i = d[col].findIndex(x => x.id === id); d[col][i] = { ...d[col][i], ...obj }; save(d); emit(); },
     async remove(col, id) { const d = get(); d[col] = d[col].filter(x => x.id !== id); save(d); emit(); },
     async setFamily(obj) { const d = get(); d.family = { ...d.family, ...obj }; save(d); emit(); },
@@ -207,6 +208,13 @@ function firebaseStore() {
     },
     subscribe() {},
     async add(c, obj) { await F.addDoc(col(c), { ...obj, owner: me(), createdAt: Date.now() }); },
+    async addMany(c, arr) {
+      for (let i = 0; i < arr.length; i += 400) {
+        const b = F.writeBatch(db);
+        arr.slice(i, i + 400).forEach(o => b.set(F.doc(col(c)), { ...o, owner: me(), createdAt: Date.now() }));
+        await b.commit();
+      }
+    },
     async update(c, id, obj) { await F.updateDoc(F.doc(db, 'families', state.family.id, c, id), obj); },
     async remove(c, id) { await F.deleteDoc(F.doc(db, 'families', state.family.id, c, id)); },
     async setFamily(obj) { await F.updateDoc(famRef, obj); },
@@ -312,6 +320,7 @@ function expensesView() {
   const fixed = fixedActive(p).filter(f => f.owner === uid);
   const groups = {}; list.forEach(e => (groups[e.date] ||= []).push(e));
   return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
+    ${uid === me() ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button><input type="file" id="pdf-in" accept="application/pdf,.pdf" hidden></div>` : ''}
     <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed.filter(f => f.due)))}</b></div>
     ${fixed.length || uid === me() ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
       ${uid === me() ? '<button class="btn ghost small" style="margin-top:10px" data-act="add-fixed">+ Stały wydatek</button>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
@@ -446,6 +455,146 @@ function snakeView() {
     <button class="btn block" id="sn-btn" data-act="snake-toggle" style="margin-top:14px">Start</button>`;
 }
 
+/* ============ Import wyciągu z banku (PDF) ============ */
+const MONTHS = { sty: 1, lut: 2, mar: 3, kwi: 4, maj: 5, cze: 6, lip: 7, sie: 8, wrz: 9, paź: 10, paz: 10, lis: 11, gru: 12 };
+async function loadPdfJs() {
+  if (window.pdfjsLib) return;
+  await new Promise((ok, fail) => { const s = document.createElement('script'); s.src = 'vendor/pdf.min.js'; s.onload = ok; s.onerror = () => fail(new Error('Nie udało się wczytać modułu PDF')); document.head.appendChild(s); });
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+}
+// grupuje elementy tekstu strony w linie (od góry do dołu), elementy w linii od lewej do prawej
+function pdfLineItems(items) {
+  const it = items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str.replace(/[   ]/g, ' '), x: i.transform[4], y: i.transform[5], w: i.width || 0 }));
+  it.sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines = []; let cur = null;
+  for (const t of it) {
+    if (!cur || Math.abs(cur.y - t.y) > 3) { cur = { y: t.y, items: [] }; lines.push(cur); }
+    cur.items.push(t);
+  }
+  return lines.map(l => l.items.sort((a, b) => a.x - b.x));
+}
+const joinItems = its => { let txt = '', end = null; for (const t of its) { txt += (end !== null && t.x - end > 1.5 ? ' ' : '') + t.s; end = t.x + t.w; } return txt.replace(/\s+/g, ' ').trim(); };
+const toNum = v => parseFloat(String(v).replace(/\s/g, '').replace(',', '.'));
+const merchantKey = d => String(d || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase()
+  .replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !['PLN', 'SPOLKA', 'AKCYJNA', 'KARTY', 'DOT', 'UL'].includes(w)).slice(0, 2).join(' ');
+const DATE_RE = /^(\d{1,2}) (sty|lut|mar|kwi|maj|cze|lip|sie|wrz|paź|paz|lis|gru) (\d{4})$/i;
+const isoFrom = m => `${m[3]}-${pad(MONTHS[m[2].toLowerCase()])}-${pad(+m[1])}`;
+const AMT_RE = /-?\d[\d ]*,\d{2}/;
+// wariant 1: kolumny rozpoznane po nagłówku „Operacja / Kwota / Saldo” (odporne na zawijanie linii)
+function parseByColumns(pages) {
+  const rows = []; let cols = null, cur = null;
+  const flush = () => {
+    if (cur) {
+      const km = cur.kw.join(' ').match(AMT_RE), sm = cur.sal.join(' ').match(AMT_RE);
+      if (km && sm) rows.push({ date: cur.date, desc: cur.desc.join(' ').replace(/\s+/g, ' ').trim(), amount: toNum(km[0]), cur: (cur.kw.join(' ').match(/\b[A-Z]{3}\b/) || ['PLN'])[0], saldo: toNum(sm[0]) });
+    }
+    cur = null;
+  };
+  for (const lines of pages) for (const its of lines) {
+    const hdr = { op: its.find(t => t.s.trim() === 'Operacja'), kw: its.find(t => t.s.trim() === 'Kwota'), sa: its.find(t => t.s.trim() === 'Saldo') };
+    if (hdr.op && hdr.kw && hdr.sa) { const kr = hdr.kw.x + hdr.kw.w, sr = hdr.sa.x + hdr.sa.w; cols = { op: hdr.op.x - 2, kr, from: kr - 0.25 * (sr - kr), mid: kr + 0.5 * (sr - kr) }; flush(); continue; }
+    if (!cols) continue;
+    const e = t => t.x + t.w; // kwoty są wyrównane do prawej, więc patrzymy na prawą krawędź
+    const left = its.filter(t => t.x < cols.op), rest = its.filter(t => t.x >= cols.op);
+    const desc = rest.filter(t => e(t) < cols.from), kw = rest.filter(t => e(t) >= cols.from && e(t) <= cols.mid), sal = rest.filter(t => e(t) > cols.mid);
+    const lt = joinItems(left), d = lt.match(DATE_RE);
+    if (/Konto:|Zestawienie operacji|Dokument z dnia|^Strona \d+ z \d+/i.test(joinItems(its))) continue;
+    if (d) { flush(); cur = { date: isoFrom(d), desc: [], kw: [], sal: [] }; }
+    if (!cur) continue;
+    if (desc.length) cur.desc.push(joinItems(desc));
+    if (kw.length) cur.kw.push(joinItems(kw));
+    if (sal.length) cur.sal.push(joinItems(sal));
+  }
+  flush();
+  return rows;
+}
+// wariant 2 (zapasowy): szukanie dwóch kwot w tekście linii
+function parseByText(pages) {
+  const IGN = [/^Konto:/i, /^Zestawienie operacji/i, /^Data operacji\s+Operacja/i, /Dokument z dnia/i, /^Strona \d+ z \d+/i];
+  const START = /^(\d{1,2}) (sty|lut|mar|kwi|maj|cze|lip|sie|wrz|paź|paz|lis|gru) (\d{4})\b\s*(.*)$/i;
+  const rows = []; let cur = null;
+  const flush = () => {
+    if (!cur) return;
+    const txt = cur.parts.join(' ').replace(/Data księgowania/gi, ' ');
+    const m = txt.match(/(-?\d[\d ]*,\d{2}) ?([A-Z]{3}) (-?\d[\d ]*,\d{2}) ?[A-Z]{3}/);
+    if (m) rows.push({ date: cur.date, desc: (txt.slice(0, m.index) + ' ' + txt.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim(), amount: toNum(m[1]), cur: m[2], saldo: toNum(m[3]) });
+    cur = null;
+  };
+  for (const lines of pages) for (const its of lines) {
+    const l = joinItems(its);
+    if (IGN.some(r => r.test(l))) continue;
+    const d = l.match(START);
+    if (d) { flush(); cur = { date: isoFrom(d), parts: [d[4]] }; } else if (cur) cur.parts.push(l);
+  }
+  flush();
+  return rows;
+}
+async function parsePdfFile(file) {
+  await loadPdfJs();
+  const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
+  const pages = [];
+  for (let p = 1; p <= pdf.numPages; p++) pages.push(pdfLineItems((await (await pdf.getPage(p)).getTextContent()).items));
+  const a = parseByColumns(pages);
+  return a.length ? a : parseByText(pages);
+}
+function tagMemory() {
+  const m = {};
+  state.data.expenses.forEach(e => {
+    const k = e.mk || merchantKey(e.note); if (!k || !e.tags?.length) return;
+    const c = (m[k] ||= {}); const t = e.tags.join(','); c[t] = (c[t] || 0) + 1;
+  });
+  return k => { const c = m[k]; return c ? Object.entries(c).sort((a, b) => b[1] - a[1])[0][0].split(',') : []; };
+}
+function prepareImport(rows, fileName) {
+  const known = new Set([...state.data.expenses, ...state.data.incomes].map(x => x.importKey).filter(Boolean));
+  const mem = tagMemory(), myFixed = state.data.fixed.filter(f => f.owner === me()).map(f => f.amount);
+  const prepared = rows.map(r => {
+    const mk = merchantKey(r.desc), key = `${r.date}|${r.amount}|${r.saldo}|${r.desc.toUpperCase().slice(0, 40)}`;
+    const looksFixed = r.amount < 0 && myFixed.some(a => Math.abs(a - Math.abs(r.amount)) < 0.01);
+    return { ...r, mk, key, dup: known.has(key), tags: r.amount < 0 ? mem(mk) : [],
+      checked: r.amount < 0 && r.cur === 'PLN' && !looksFixed, note: r.cur !== 'PLN' ? 'waluta ' + r.cur : looksFixed ? 'wygląda na stałą płatność – odznaczone' : '' };
+  }).filter(r => r.amount !== 0);
+  const t = new Date(); const sd = startDay();
+  let b = new Date(t.getFullYear(), t.getMonth() - (t.getDate() < sd ? 2 : 1), sd);
+  return { type: 'import', fileName, rows: prepared.sort((a, b) => b.date.localeCompare(a.date)), from: isoOf(b.getFullYear(), b.getMonth(), b.getDate()) };
+}
+function importListHtml(m) {
+  const vis = m.rows.map((r, i) => ({ r, i })).filter(({ r }) => !r.dup && r.date >= m.from);
+  const dups = m.rows.filter(r => r.dup && r.date >= m.from).length, old = m.rows.filter(r => r.date < m.from).length;
+  return `<datalist id="tags-dl">${allTags().map(t => `<option value="${esc(t)}">`).join('')}</datalist>
+    <p class="muted small" style="margin-top:-8px">${vis.length} pozycji do przejrzenia${dups ? ` · pominięto ${dups} już zaimportowanych` : ''}${old ? ` · ${old} starszych niż wybrana data` : ''}.
+    Odznacz to, czego nie chcesz (np. stałe płatności, które masz już w „Stałe”). Wpływy są domyślnie odznaczone.</p>
+    ${vis.map(({ r, i }) => `<div class="imp-row" data-i="${i}" data-mk="${esc(r.mk)}">
+      <input type="checkbox" ${r.checked ? 'checked' : ''} aria-label="Importuj">
+      <div class="imp-main"><div class="small"><span class="muted">${esc(fmtShort(r.date))}</span> · ${esc(r.desc)}</div>
+        ${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ''}
+        ${r.amount < 0 ? `<input type="text" class="imp-tags" list="tags-dl" autocapitalize="none" placeholder="hasztagi, po przecinku" value="${esc(r.tags.join(', '))}">` : ''}</div>
+      <div class="imp-amt num ${r.amount < 0 ? 'neg' : 'pos'}">${r.amount < 0 ? '−' : '+'}${fmtMoney(Math.abs(r.amount))}</div></div>`).join('') || '<div class="empty">Brak nowych pozycji w tym zakresie.</div>'}`;
+}
+async function saveImport() {
+  const m = state.modal, exp = [], inc = [];
+  document.querySelectorAll('.imp-row').forEach(el => {
+    if (!el.querySelector('input[type=checkbox]').checked) return;
+    const r = m.rows[+el.dataset.i];
+    if (r.amount < 0) {
+      const tags = [...new Set((el.querySelector('.imp-tags')?.value || '').split(',').map(normTag).filter(Boolean))];
+      exp.push({ amount: Math.abs(r.amount), date: r.date, note: r.desc, tags, mk: r.mk, importKey: r.key, source: 'pdf' });
+    } else inc.push({ name: r.desc.slice(0, 60), amount: r.amount, kind: 'extra', type: 'Inne', recurring: false, date: r.date, importKey: r.key, source: 'pdf' });
+  });
+  if (!exp.length && !inc.length) return toast('Nic nie zaznaczono');
+  await store.addMany('expenses', exp); await store.addMany('incomes', inc);
+  closeModal(); toast(`Zaimportowano: ${exp.length} wydatków${inc.length ? ', ' + inc.length + ' wpływów' : ''}`);
+}
+async function handlePdf(file) {
+  if (!file) return;
+  toast('Wczytuję PDF…');
+  try {
+    const rows = await parsePdfFile(file);
+    if (!rows.length) return toast('Nie rozpoznano transakcji w tym pliku');
+    document.querySelector('.toast')?.remove(); state.modal = prepareImport(rows, file.name); state.formTags = []; renderModal();
+  } catch (e) { toast('Błąd PDF: ' + (e.message || e)); }
+}
+
 const fab = (label, act) => `<button class="fab" data-act="${act}">${ICONS.plus}${label}</button>`;
 const NAV = [['summary', 'Podsumowanie', 'home'], ['expenses', 'Wydatki', 'out'], ['incomes', 'Wpływy', 'inn'], ['yearly', 'Roczne', 'year'], ['settings', 'Ustawienia', 'cog']];
 
@@ -493,6 +642,9 @@ function renderModal() {
     <label class="field"><span>Kwota roczna (zł)</span><input class="amount-in num" id="f-amount" inputmode="decimal" type="text" placeholder="0,00" value="${it.amount ?? ''}" required></label>
     <label class="field"><span>Najbliższy termin płatności</span><input type="date" id="f-date" value="${it.dueDate || todayISO()}"></label>
     ${tagField()}`;
+  if (m.type === 'import') body = `<h3>Import z banku (PDF)</h3>
+    <label class="field"><span>Importuj transakcje od daty</span><input type="date" id="imp-from" value="${m.from}"></label>
+    <div id="imp-list">${importListHtml(m)}</div>`;
   if (m.type === 'merge') body = `<h3>Połącz hasztagi</h3><p class="muted small">Wszystkie wpisy z pierwszym hasztagiem dostaną drugi. Zmieniają się też wpisy drugiej osoby.</p>
     <label class="field"><span>Zamień…</span><select id="f-from">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>
     <label class="field"><span>…na</span><select id="f-to">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>`;
@@ -500,9 +652,9 @@ function renderModal() {
   const pay = m.type === 'yearly' && it.id ? `<button type="button" class="btn ghost" data-act="paid">Opłacone → następny rok</button>` : '';
   const del = it.id ? `<button type="button" class="btn danger" data-act="delete">Usuń</button>` : '';
   const wrap = document.createElement('div'); wrap.id = 'modal'; wrap.className = 'scrim';
-  wrap.innerHTML = `<form class="sheet" data-form="${m.type}"><div class="grab"></div>${body}
+  wrap.innerHTML = `<form class="sheet ${m.type === 'import' ? 'wide' : ''}" data-form="${m.type}"><div class="grab"></div>${body}
     <div class="actions" style="flex-wrap:wrap">${pay}${extra}</div>
-    <div class="actions"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">Zapisz</button></div></form>`;
+    <div class="actions ${m.type === 'import' ? 'sticky-actions' : ''}"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">${m.type === 'import' ? 'Importuj zaznaczone' : 'Zapisz'}</button></div></form>`;
   wrap.addEventListener('mousedown', e => { if (e.target === wrap) closeModal(); });
   document.body.appendChild(wrap);
 }
@@ -511,6 +663,7 @@ async function submitForm(type) {
   const m = state.modal, it = m.item || {}, g = id => document.getElementById(id)?.value;
   const pending = document.getElementById('tag-in')?.value; if (pending) addTag(pending);
   try {
+    if (type === 'import') { await saveImport(); return; }
     if (type === 'merge') {
       const from = g('f-from'), to = g('f-to'); if (from === to) return toast('Wybierz dwa różne hasztagi');
       for (const c of ['expenses', 'yearly', 'fixed']) for (const x of state.data[c]) if (x.tags?.includes(from))
@@ -601,6 +754,7 @@ document.addEventListener('click', async e => {
   if (a === 'next') { state.offset++; return render(); }
   if (a === 'add-expense') return openModal({ type: 'expense' });
   if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
+  if (a === 'import-pdf') return document.getElementById('pdf-in')?.click();
   if (a === 'add-fixed') return openModal({ type: 'fixed' });
   if (a === 'edit-fixed') return openModal({ type: 'fixed', item: find('fixed', id) });
   if (a === 'add-income') return openModal({ type: 'income', kind: el.dataset.kind });
@@ -654,6 +808,15 @@ document.addEventListener('submit', async e => {
   }
   if (t === 'setup') { state.user.name = document.getElementById('c-me').value.trim(); return store.createFamily(document.getElementById('c-name').value.trim(), document.getElementById('c-partner').value.trim()); }
   submitForm(t);
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'pdf-in') { const f = e.target.files[0]; e.target.value = ''; handlePdf(f); }
+  else if (e.target.id === 'imp-from' && state.modal?.type === 'import') { state.modal.from = e.target.value; document.getElementById('imp-list').innerHTML = importListHtml(state.modal); }
+  else if (e.target.classList?.contains('imp-tags')) { // te same sklepy dostają te same hasztagi
+    const mk = e.target.closest('.imp-row').dataset.mk;
+    if (mk) document.querySelectorAll('.imp-row').forEach(r => { if (r.dataset.mk === mk && r !== e.target.closest('.imp-row')) { const i = r.querySelector('.imp-tags'); if (i && !i.dataset.touched) i.value = e.target.value; } });
+    e.target.dataset.touched = '1';
+  }
 });
 document.addEventListener('input', e => { if (e.target.id === 'tag-in') tagUI(); });
 document.addEventListener('keydown', e => {

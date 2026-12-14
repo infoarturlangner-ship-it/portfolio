@@ -148,3 +148,11 @@ input:focus, select:focus { border-color: var(--green); }
 .donut-wrap { display: flex; justify-content: center; }
 .donut { width: 100%; max-width: 240px; }
 .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: none; }
+
+.sheet.wide { max-width: 680px; }
+.imp-row { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: flex-start; }
+.imp-row > input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--green); margin-top: 2px; flex: none; }
+.imp-main { flex: 1; min-width: 0; }
+.imp-tags { margin-top: 6px; min-height: 40px !important; padding: 8px 12px !important; font-size: 15px; }
+.imp-amt { font-weight: 700; white-space: nowrap; font-size: 15px; }
+.sticky-actions { position: sticky; bottom: -24px; background: var(--card); padding: 12px 0 4px; margin-top: 12px; }
