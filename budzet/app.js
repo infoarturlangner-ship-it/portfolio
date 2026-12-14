@@ -320,7 +320,7 @@ function expensesView() {
   const fixed = fixedActive(p).filter(f => f.owner === uid);
   const groups = {}; list.forEach(e => (groups[e.date] ||= []).push(e));
   return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
-    ${uid === me() ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button><input type="file" id="pdf-in" accept="application/pdf,.pdf" hidden></div>` : ''}
+    ${uid === me() ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button></div>` : ''}
     <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed.filter(f => f.due)))}</b></div>
     ${fixed.length || uid === me() ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
       ${uid === me() ? '<button class="btn ghost small" style="margin-top:10px" data-act="add-fixed">+ Stały wydatek</button>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
@@ -587,12 +587,12 @@ async function saveImport() {
 }
 async function handlePdf(file) {
   if (!file) return;
-  toast('Wczytuję PDF…');
+  toast('Wczytuję PDF… (przy dłuższym wyciągu to chwilę potrwa)', 120000);
   try {
     const rows = await parsePdfFile(file);
-    if (!rows.length) return toast('Nie rozpoznano transakcji w tym pliku');
+    if (!rows.length) return toast('Nie rozpoznano transakcji w tym pliku. Czy to wyciąg z banku w formacie PDF (nie skan)?', 9000);
     document.querySelector('.toast')?.remove(); state.modal = prepareImport(rows, file.name); state.formTags = []; renderModal();
-  } catch (e) { toast('Błąd PDF: ' + (e.message || e)); }
+  } catch (e) { toast('Błąd PDF: ' + (e.message || e), 9000); }
 }
 
 const fab = (label, act) => `<button class="fab" data-act="${act}">${ICONS.plus}${label}</button>`;
@@ -733,8 +733,11 @@ function render() {
   $app.innerHTML = html; window.scrollTo(0, y);
   if (state.view === 'snake' && state.screen === 'app') snakeUI();
 }
+// pole wyboru pliku musi leżeć poza #app, bo ekran bywa przerysowywany, gdy telefon wraca z okna wyboru pliku
+const pdfInput = Object.assign(document.createElement('input'), { type: 'file', id: 'pdf-in', accept: 'application/pdf,.pdf', hidden: true });
+document.body.appendChild(pdfInput);
 let toastT;
-function toast(msg) { document.querySelector('.toast')?.remove(); const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 2600); }
+function toast(msg, ms = 2600) { document.querySelector('.toast')?.remove(); const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), ms); }
 
 /* ============ zdarzenia ============ */
 document.addEventListener('click', async e => {
@@ -810,7 +813,7 @@ document.addEventListener('submit', async e => {
   submitForm(t);
 });
 document.addEventListener('change', e => {
-  if (e.target.id === 'pdf-in') { const f = e.target.files[0]; e.target.value = ''; handlePdf(f); }
+  if (e.target.id === 'pdf-in') { const inp = e.target, f = inp.files[0]; handlePdf(f).finally(() => { inp.value = ''; }); }
   else if (e.target.id === 'imp-from' && state.modal?.type === 'import') { state.modal.from = e.target.value; document.getElementById('imp-list').innerHTML = importListHtml(state.modal); }
   else if (e.target.classList?.contains('imp-tags')) { // te same sklepy dostają te same hasztagi
     const mk = e.target.closest('.imp-row').dataset.mk;
