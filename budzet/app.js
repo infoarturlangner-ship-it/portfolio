@@ -14,6 +14,8 @@ const fmtMoney = n => new Intl.NumberFormat('pl-PL', { style: 'currency', curren
 const fmtShort = iso => toDate(iso).toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
 const fmtLong = iso => toDate(iso).toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' });
 const parseAmount = v => { const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? Math.round(n * 100) / 100 : NaN; };
+// adres e-mail: małe litery, bez spacji i niewidocznych znaków (tylko ASCII)
+const cleanEmail = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[^a-z0-9@._+\-]/g, '');
 const normTag = s => s.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-');
 const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const tagHtml = (t, tag = 'span', extra = '') => `<${tag} class="tag" style="--h:${hue(t)}" ${extra}>#${esc(t)}</${tag}>`;
@@ -199,7 +201,7 @@ function firebaseStore() {
     async register(email, pass) { await A.createUserWithEmailAndPassword(auth, email, pass); },
     async google() { await A.signInWithPopup(auth, new A.GoogleAuthProvider()); },
     async createFamily(name, partnerEmail) {
-      const allowed = [state.user.email]; if (partnerEmail) allowed.push(partnerEmail.toLowerCase());
+      const allowed = [cleanEmail(state.user.email)]; if (partnerEmail) allowed.push(cleanEmail(partnerEmail));
       await F.addDoc(F.collection(db, 'families'), { name, startDay: 10, allowedEmails: allowed, members: { [state.user.uid]: state.user.name } });
       location.reload();
     },
@@ -209,7 +211,7 @@ function firebaseStore() {
     async remove(c, id) { await F.deleteDoc(F.doc(db, 'families', state.family.id, c, id)); },
     async setFamily(obj) { await F.updateDoc(famRef, obj); },
     async setMyName(name) { await F.updateDoc(famRef, { [`members.${me()}`]: name }); },
-    async invite(email) { await F.updateDoc(famRef, { allowedEmails: F.arrayUnion(email.toLowerCase()) }); },
+    async invite(email) { await F.updateDoc(famRef, { allowedEmails: F.arrayUnion(cleanEmail(email)) }); },
     async signOut() { await A.signOut(auth); }
   };
 }
@@ -372,7 +374,9 @@ function settingsView() {
     ${DEMO ? `<h2>Tryb podglądu</h2><div class="card"><div class="small muted" style="margin-bottom:10px">Dane są tylko w tej przeglądarce. Podejrzyj aplikację oczami drugiej osoby:</div>
       <div class="seg">${members().map(m => `<button class="${m.uid === me() ? 'on' : ''}" data-act="demo-user" data-uid="${m.uid}">${esc(m.name)}</button>`).join('')}</div>
       <div style="margin-top:12px"><button class="btn danger small" data-act="demo-reset">Przywróć przykładowe dane</button></div></div>`
-      : `<h2>Zaproś osobę</h2><div class="card"><div class="small muted" style="margin-bottom:10px">Osoby dopuszczone: ${esc((f.allowedEmails || []).join(', '))}</div>
+      : `<h2>Zaproś osobę</h2><div class="card"><div class="small muted" style="margin-bottom:6px">Osoby z dostępem (w nawiasie liczba znaków adresu):</div>
+      ${(f.allowedEmails || []).map(e => `<div class="small num" style="margin-bottom:4px;word-break:break-all">${esc(e)} <span class="muted">(${[...e].length})</span>${cleanEmail(e) !== e ? ' <b class="neg">⚠ niepoprawne znaki</b>' : ''}</div>`).join('')}
+      <button class="btn ghost small" style="margin:8px 0 14px" data-act="fix-emails">Napraw listę adresów</button>
       <label class="field"><span>E-mail (to samo konto Google lub e-mail, którego użyje do rejestracji)</span><input type="email" id="s-invite" placeholder="zona@example.com"></label>
       <button class="btn ghost small" data-act="invite">Dodaj</button></div>
       <div style="margin-top:22px"><button class="btn ghost block" data-act="logout">Wyloguj się</button></div>`}`;
@@ -618,6 +622,11 @@ document.addEventListener('click', async e => {
     const name = document.getElementById('s-name').value.trim(), day = +document.getElementById('s-day').value;
     if (name && name !== state.user.name) await store.setMyName(name);
     await store.setFamily({ startDay: day }); toast('Zapisano'); return render();
+  }
+  if (a === 'fix-emails') {
+    const list = [...new Set((state.family.allowedEmails || []).map(cleanEmail).filter(Boolean))];
+    try { await store.setFamily({ allowedEmails: list }); toast('Adresy poprawione'); } catch (er) { toast('Nie udało się: ' + er.message); }
+    return render();
   }
   if (a === 'invite') { const v = document.getElementById('s-invite').value.trim(); if (!v) return; await store.invite(v); toast('Dodano'); return render(); }
   if (a === 'diag') { el.textContent = 'Sprawdzam…'; const t = await store.diag(); el.textContent = 'Diagnostyka'; document.getElementById('diag').textContent = t; return; }
