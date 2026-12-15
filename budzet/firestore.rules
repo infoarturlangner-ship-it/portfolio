@@ -5,7 +5,12 @@ service cloud.firestore {
     function mail() { return request.auth.token.email.lower(); }
 
     match /families/{fid} {
-      allow read, update: if signedIn() && mail() in resource.data.allowedEmails;
+      allow read: if signedIn() && mail() in resource.data.allowedEmails;
+      // opiekuna (adminUid) można ustawić tylko raz; potem zmienia go wyłącznie on sam
+      allow update: if signedIn() && mail() in resource.data.allowedEmails
+        && (request.resource.data.get('adminUid', null) == resource.data.get('adminUid', null)
+            || resource.data.get('adminUid', null) == null
+            || resource.data.adminUid == request.auth.uid);
       allow create: if signedIn() && mail() in request.resource.data.allowedEmails;
 
       match /{col}/{docId} {
@@ -13,11 +18,14 @@ service cloud.firestore {
           return signedIn() && mail() in get(/databases/$(database)/documents/families/$(fid)).data.allowedEmails;
         }
         allow read: if member();
-        allow create: if member() && request.resource.data.owner == request.auth.uid;
-        // edytować można tylko swoje wpisy; wyjątek: scalanie hasztagów (zmienia tylko pole "tags")
+        function admin() { return get(/databases/$(database)/documents/families/$(fid)).data.get('adminUid', null) == request.auth.uid; }
+        allow create: if member() && (request.resource.data.owner == request.auth.uid
+          || (admin() && request.resource.data.owner in get(/databases/$(database)/documents/families/$(fid)).data.members.keys()));
+        // edytować można swoje wpisy; opiekun także cudze (owner się nie zmienia); wyjątek: scalanie hasztagów
         allow update: if member() && (resource.data.owner == request.auth.uid
+          || (admin() && request.resource.data.owner == resource.data.owner)
           || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tags']));
-        allow delete: if member() && resource.data.owner == request.auth.uid;
+        allow delete: if member() && (resource.data.owner == request.auth.uid || admin());
       }
     }
   }

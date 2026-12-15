@@ -35,7 +35,7 @@ const INCOME_TYPES = ['Umowa o pracę (netto)', 'Działalność – mały ZUS', 
 const state = {
   ready: false, screen: 'loading', user: null, family: null,
   data: { incomes: [], expenses: [], yearly: [], fixed: [] },
-  view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
+  unlocked: false, view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
 };
 let store;
 
@@ -86,7 +86,7 @@ function demoStore() {
     const t = todayISO(), d = n => addDays(t, -n), u = a => addDays(t, a);
     const d0 = isoOf(new Date().getFullYear(), new Date().getMonth() - 2, 10);
     const data = {
-      family: { name: 'Nasza rodzina', startDay: 10, members: { a: 'Artur', b: 'Żona' }, allowedEmails: [] },
+      family: { name: 'Nasza rodzina', startDay: 10, members: { a: 'Artur', b: 'Żona' }, adminUid: 'a', allowedEmails: [] },
       incomes: [
         { id: 'i1', owner: 'a', name: 'Wynagrodzenie', kind: 'main', type: INCOME_TYPES[1], amount: 9200, recurring: true, date: d0 },
         { id: 'i2', owner: 'b', name: 'Wynagrodzenie', kind: 'main', type: INCOME_TYPES[0], amount: 6400, recurring: true, date: d0 },
@@ -122,7 +122,7 @@ function demoStore() {
       state.screen = 'app'; emit();
     },
     subscribe(cb) { subs.push(cb); cb(get()); },
-    async add(col, obj) { const d = get(); d[col].push({ ...obj, id: 'x' + Math.random().toString(36).slice(2, 9), owner: me() }); save(d); emit(); },
+    async add(col, obj, owner) { const d = get(); d[col].push({ ...obj, id: 'x' + Math.random().toString(36).slice(2, 9), owner: owner || me() }); save(d); emit(); },
     async addMany(col, arr) { const d = get(); arr.forEach(o => d[col].push({ ...o, id: 'x' + Math.random().toString(36).slice(2, 9), owner: me() })); save(d); emit(); },
     async update(col, id, obj) { const d = get(); const i = d[col].findIndex(x => x.id === id); d[col][i] = { ...d[col][i], ...obj }; save(d); emit(); },
     async remove(col, id) { const d = get(); d[col] = d[col].filter(x => x.id !== id); save(d); emit(); },
@@ -203,11 +203,11 @@ function firebaseStore() {
     async google() { await A.signInWithPopup(auth, new A.GoogleAuthProvider()); },
     async createFamily(name, partnerEmail) {
       const allowed = [cleanEmail(state.user.email)]; if (partnerEmail) allowed.push(cleanEmail(partnerEmail));
-      await F.addDoc(F.collection(db, 'families'), { name, startDay: 10, allowedEmails: allowed, members: { [state.user.uid]: state.user.name } });
+      await F.addDoc(F.collection(db, 'families'), { name, startDay: 10, adminUid: state.user.uid, allowedEmails: allowed, members: { [state.user.uid]: state.user.name } });
       location.reload();
     },
     subscribe() {},
-    async add(c, obj) { await F.addDoc(col(c), { ...obj, owner: me(), createdAt: Date.now() }); },
+    async add(c, obj, owner) { await F.addDoc(col(c), { ...obj, owner: owner || me(), createdAt: Date.now() }); },
     async addMany(c, arr) {
       for (let i = 0; i < arr.length; i += 400) {
         const b = F.writeBatch(db);
@@ -225,11 +225,21 @@ function firebaseStore() {
 }
 
 /* ============ widoki ============ */
+const PERSON_TABS = ['expenses', 'incomes', 'yearly'];
+const isAdmin = () => !!state.family?.adminUid && state.family.adminUid === me();
+const canEdit = owner => owner === me() || (isAdmin() && state.unlocked);
+const addOwner = () => (isAdmin() && state.unlocked && PERSON_TABS.includes(state.view)) ? viewUid() : me();
+const pinkMode = () => isAdmin() && state.unlocked && PERSON_TABS.includes(state.view) && viewUid() !== me();
 function viewUid() { return state.viewUid && state.family.members[state.viewUid] ? state.viewUid : me(); }
+function lockSwitch() {
+  if (!isAdmin()) return '';
+  const other = members().find(m => m.uid !== me());
+  return `<button type="button" class="lock ${state.unlocked ? 'on' : ''}" data-act="toggle-lock"><span class="lk">${state.unlocked ? '🔓' : '🔒'}</span><span>${state.unlocked ? `Edycja danych: ${esc(other?.name || '')} – włączona` : `Dane: ${esc(other?.name || '')} – tylko do odczytu`}</span><span class="sw"><i></i></span></button>`;
+}
 function personSwitch() {
   const ms = members(); if (ms.length < 2) return '';
   return `<div class="seg" style="margin-bottom:14px">${ms.map(m =>
-    `<button class="${m.uid === viewUid() ? 'on' : ''}" data-act="person" data-uid="${m.uid}">${esc(m.name)}${m.uid === me() ? ' (Ty)' : ''}</button>`).join('')}</div>`;
+    `<button class="${m.uid === viewUid() ? 'on' : ''}" data-act="person" data-uid="${m.uid}">${esc(m.name)}${m.uid === me() ? ' (Ty)' : ''}</button>`).join('')}</div>${lockSwitch()}`;
 }
 const periodBar = () => { const p = currentPeriod(); return `<div class="period"><button data-act="prev" aria-label="Poprzedni">‹</button><div class="lab">${periodLabel(p)}${state.offset === 0 ? ' · teraz' : ''}</div><button data-act="next" aria-label="Następny">›</button></div>`; };
 
@@ -313,7 +323,7 @@ function tagListHtml(m) {
   return `<h3>${m.tag === 'bez tagu' ? 'Bez hasztagu' : '#' + esc(m.tag)}</h3>
     <div class="card" style="display:flex;justify-content:space-between;margin-bottom:12px"><span class="muted">${who} · ${esc(periodLabel(m.period))}</span><b class="num neg">${fmtMoney(total)}</b></div>
     <div class="list">${items.map(({ e, share, n }) => {
-      const mine = e.owner === me() && !e.isFixed;
+      const mine = canEdit(e.owner) && !e.isFixed;
       return `<${mine ? 'button type="button"' : 'div'} class="row" ${mine ? `data-act="edit-expense" data-id="${e.id}"` : ''}>
         <div class="avatar">${initial(nameOf(e.owner))}</div>
         <div class="mid"><div class="t">${esc(e.isFixed ? e.name : (e.note || 'Wydatek'))}</div>
@@ -322,7 +332,7 @@ function tagListHtml(m) {
     }).join('') || '<div class="empty">Brak wydatków.</div>'}</div>`;
 }
 function expenseRow(e) {
-  const mine = e.owner === me();
+  const mine = canEdit(e.owner);
   return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-expense" data-id="${e.id}"` : ''}>
     <div class="avatar">${initial(nameOf(e.owner))}</div>
     <div class="mid"><div class="t">${esc(e.note || (e.tags || []).map(t => '#' + t).join(' ') || 'Wydatek')}</div>
@@ -330,7 +340,7 @@ function expenseRow(e) {
     <div class="amt num neg">−${fmtMoney(e.amount)}</div></${mine ? 'button' : 'div'}>`;
 }
 function fixedRow(f) {
-  const mine = f.owner === me();
+  const mine = canEdit(f.owner);
   return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-fixed" data-id="${f.id}"` : ''}>
     <div class="mid"><div class="t">${esc(f.name)}</div>
     ${f.tags?.length ? `<div class="tags">${f.tags.map(t => tagHtml(t)).join('')}</div>` : ''}
@@ -345,15 +355,15 @@ function expensesView() {
   return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
     ${uid === me() ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button></div>` : ''}
     <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed.filter(f => f.due)))}</b></div>
-    ${fixed.length || uid === me() ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
-      ${uid === me() ? '<div class="actions" style="margin-top:10px"><button class="btn ghost small" data-act="add-fixed">+ Stały wydatek</button>' + (fixed.length ? '<button class="btn ghost small" data-act="ics-fixed">📅 Do kalendarza</button>' : '') + '</div>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
+    ${fixed.length || canEdit(uid) ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
+      ${canEdit(uid) ? '<div class="actions" style="margin-top:10px"><button class="btn ghost small" data-act="add-fixed">+ Stały wydatek</button>' + (fixed.length && uid === me() ? '<button class="btn ghost small" data-act="ics-fixed">📅 Do kalendarza</button>' : '') + '</div>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
     ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
       : '<div class="empty">Brak wydatków w tym okresie.</div>'}
-    ${uid === me() ? fab('Dodaj wydatek', 'add-expense') : ''}`;
+    ${canEdit(uid) ? fab('Dodaj wydatek', 'add-expense') : ''}`;
 }
 
 function incomeRow(i) {
-  const mine = i.owner === me();
+  const mine = canEdit(i.owner);
   return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-income" data-id="${i.id}"` : ''}>
     <div class="mid"><div class="t">${esc(i.name)}</div>
     <div class="small muted">${esc(i.type || '')}${i.recurring ? ' · co miesiąc' + (i.endDate ? ' (zakończone ' + fmtShort(i.endDate) + ')' : '') : ' · ' + fmtShort(i.date)}</div></div>
@@ -368,11 +378,11 @@ function incomesView() {
     <div class="card" style="display:flex;justify-content:space-between"><span class="muted">W okresie ${periodLabel(p)}</span><b class="num pos">${fmtMoney(total)}</b></div>
     <h2>Wynagrodzenie</h2><div class="list">${main.map(incomeRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
     <h2>Dodatkowe wpływy</h2><div class="list">${extra.map(incomeRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
-    ${uid === me() ? `<div class="actions" style="margin-top:18px"><button class="btn ghost" data-act="add-income" data-kind="main">+ Wynagrodzenie</button><button class="btn ghost" data-act="add-income" data-kind="extra">+ Dodatkowy wpływ</button></div>` : ''}`;
+    ${canEdit(uid) ? `<div class="actions" style="margin-top:18px"><button class="btn ghost" data-act="add-income" data-kind="main">+ Wynagrodzenie</button><button class="btn ghost" data-act="add-income" data-kind="extra">+ Dodatkowy wpływ</button></div>` : ''}`;
 }
 
 function yearRow(y) {
-  const left = daysBetween(todayISO(), y.dueDate), mine = y.owner === me();
+  const left = daysBetween(todayISO(), y.dueDate), mine = canEdit(y.owner);
   const badge = left < 0 ? `<span class="due">po terminie ${-left} dni</span>` : left <= 30 ? `<span class="due">za ${left} dni</span>` : `<span class="small muted">${fmtShort(y.dueDate)}</span>`;
   return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-yearly" data-id="${y.id}"` : ''}>
     <div class="mid"><div class="t">${esc(y.name)}</div>
@@ -386,7 +396,7 @@ function yearlyView() {
     <div class="card" style="display:flex;justify-content:space-between"><span class="muted">Do odłożenia co miesiąc</span><b class="num">${fmtMoney(sum(list, y => y.amount / 12))}</b></div>
     ${uid === me() && list.length ? '<div style="margin-top:12px"><button class="btn ghost small" data-act="ics-yearly">📅 Wszystkie do kalendarza</button></div>' : ''}
     <div class="list" style="margin-top:14px">${list.map(yearRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
-    ${uid === me() ? fab('Dodaj opłatę roczną', 'add-yearly') : ''}`;
+    ${canEdit(uid) ? fab('Dodaj opłatę roczną', 'add-yearly') : ''}`;
 }
 
 function settingsView() {
@@ -397,6 +407,11 @@ function settingsView() {
       <label class="field"><span>Dzień rozliczeniowy (miesiąc budżetowy zaczyna się od…)</span><select id="s-day">${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${f.startDay == i + 1 ? 'selected' : ''}>${i + 1}.</option>`).join('')}</select></label>
       <button class="btn block" data-act="save-settings">Zapisz</button>
     </div>
+    <h2>Opiekun budżetu</h2>
+    <div class="card">${state.family.adminUid
+      ? (isAdmin() ? '<div class="small">🔑 Jesteś opiekunem. W zakładkach Wydatki, Wpływy i Roczne możesz odblokować kłódkę i poprawiać dane drugiej osoby. Widok robi się wtedy różowy.</div>'
+        : `<div class="small muted">Opiekun budżetu: ${esc(nameOf(state.family.adminUid))}. Tylko opiekun może poprawiać cudze wpisy.</div>`)
+      : '<div class="small muted" style="margin-bottom:10px">Opiekun może (po odblokowaniu kłódki) poprawiać wpisy drugiej osoby. Tylko jedna osoba może nim być – kliknij, jeśli to Ty.</div><button class="btn ghost small" data-act="claim-admin">Zostań opiekunem</button>'}</div>
     <h2>Wygląd</h2>
     <div class="seg">${[['auto', 'Automatyczny'], ['light', 'Jasny'], ['dark', 'Ciemny']].map(([k, l]) => `<button class="${theme === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>
     <h2>Przypomnienia w kalendarzu</h2>
@@ -763,19 +778,19 @@ async function submitForm(type) {
     const amount = parseAmount(g('f-amount')); if (!(amount > 0)) return toast('Wpisz poprawną kwotę');
     if (type === 'expense') {
       const o = { amount, note: g('f-note').trim(), date: g('f-date') || todayISO(), tags: [...state.formTags] };
-      it.id ? await store.update('expenses', it.id, o) : await store.add('expenses', o);
+      it.id ? await store.update('expenses', it.id, o) : await store.add('expenses', o, addOwner());
     }
     if (type === 'income') {
       const o = { amount, name: g('f-name').trim(), type: g('f-type'), kind: m.kind || it.kind, recurring: document.getElementById('f-rec').checked, date: g('f-date') || todayISO() };
-      it.id ? await store.update('incomes', it.id, o) : await store.add('incomes', o);
+      it.id ? await store.update('incomes', it.id, o) : await store.add('incomes', o, addOwner());
     }
     if (type === 'fixed') {
       const o = { amount, name: g('f-name').trim(), date: g('f-date') || todayISO(), every: +g('f-every') || 1, tags: [...state.formTags] };
-      it.id ? await store.update('fixed', it.id, o) : await store.add('fixed', o);
+      it.id ? await store.update('fixed', it.id, o) : await store.add('fixed', o, addOwner());
     }
     if (type === 'yearly') {
       const o = { amount, name: g('f-name').trim(), dueDate: g('f-date') || todayISO(), tags: [...state.formTags] };
-      it.id ? await store.update('yearly', it.id, o) : await store.add('yearly', o);
+      it.id ? await store.update('yearly', it.id, o) : await store.add('yearly', o, addOwner());
     }
     closeModal(); toast('Zapisano');
   } catch (e) { toast('Nie udało się zapisać: ' + (e.message || e)); }
@@ -819,6 +834,9 @@ function render() {
     <div class="shell"><main class="main">${views[state.view]()}</main>
     <nav class="nav"><div class="brand">Budżet</div>${NAV.map(([k, l, i]) => `<button class="${state.view === k ? 'on' : ''}" data-act="nav" data-v="${k}">${ICONS[i]}<span>${l}</span>${k === 'yearly' && badge ? `<span class="badge">${badge}</span>` : ''}</button>`).join('')}</nav></div>`;
   }
+  const pink = pinkMode();
+  document.documentElement.toggleAttribute('data-pink', pink);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', pink ? '#FCEFF2' : '#FAF6EF');
   const y = window.scrollY;
   $app.innerHTML = html; window.scrollTo(0, y);
   if (state.view === 'snake' && state.screen === 'app') snakeUI();
@@ -842,6 +860,8 @@ document.addEventListener('click', async e => {
   if (a === 'snake-dir') return snakeSetDir(el.dataset.d);
   if (a === 'nav') { snakeStop(); state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
   if (a === 'scope') { state.scope = el.dataset.s; return render(); }
+  if (a === 'toggle-lock') { state.unlocked = !state.unlocked; toast(state.unlocked ? 'Edycja danych drugiej osoby włączona' : 'Zablokowane – tylko do odczytu'); return render(); }
+  if (a === 'claim-admin') { await store.setFamily({ adminUid: me() }); toast('Jesteś opiekunem budżetu'); return render(); }
   if (a === 'person') { state.viewUid = el.dataset.uid; return render(); }
   if (a === 'prev') { state.offset--; return render(); }
   if (a === 'next') { state.offset++; return render(); }
