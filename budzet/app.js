@@ -346,7 +346,7 @@ function expensesView() {
     ${uid === me() ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button></div>` : ''}
     <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed.filter(f => f.due)))}</b></div>
     ${fixed.length || uid === me() ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
-      ${uid === me() ? '<button class="btn ghost small" style="margin-top:10px" data-act="add-fixed">+ Stały wydatek</button>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
+      ${uid === me() ? '<div class="actions" style="margin-top:10px"><button class="btn ghost small" data-act="add-fixed">+ Stały wydatek</button>' + (fixed.length ? '<button class="btn ghost small" data-act="ics-fixed">📅 Do kalendarza</button>' : '') + '</div>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
     ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
       : '<div class="empty">Brak wydatków w tym okresie.</div>'}
     ${uid === me() ? fab('Dodaj wydatek', 'add-expense') : ''}`;
@@ -384,6 +384,7 @@ function yearlyView() {
   const list = state.data.yearly.filter(y => y.owner === uid).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   return `<div class="head"><h1>Wydatki roczne</h1></div>${personSwitch()}
     <div class="card" style="display:flex;justify-content:space-between"><span class="muted">Do odłożenia co miesiąc</span><b class="num">${fmtMoney(sum(list, y => y.amount / 12))}</b></div>
+    ${uid === me() && list.length ? '<div style="margin-top:12px"><button class="btn ghost small" data-act="ics-yearly">📅 Wszystkie do kalendarza</button></div>' : ''}
     <div class="list" style="margin-top:14px">${list.map(yearRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
     ${uid === me() ? fab('Dodaj opłatę roczną', 'add-yearly') : ''}`;
 }
@@ -398,6 +399,9 @@ function settingsView() {
     </div>
     <h2>Wygląd</h2>
     <div class="seg">${[['auto', 'Automatyczny'], ['light', 'Jasny'], ['dark', 'Ciemny']].map(([k, l]) => `<button class="${theme === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>
+    <h2>Przypomnienia w kalendarzu</h2>
+    <div class="card"><div class="small muted" style="margin-bottom:10px">Dodaj własne cykliczne przypomnienie do kalendarza telefonu, np. na 3, 2 i 1 dzień przed końcem miesiąca. Przypomnienia o opłatach rocznych i stałych płatnościach znajdziesz w zakładkach Roczne i Wydatki.</div>
+      <div class="actions"><button class="btn ghost small" data-act="add-reminder" data-day="last" data-title="Koniec miesiąca: wpisz rachunki i wydatki do budżetu">📅 Koniec miesiąca</button><button class="btn ghost small" data-act="add-reminder">+ Własne</button></div></div>
     <h2>Przerwa</h2>
     <button class="btn ghost small" data-act="open-snake">🐍 Zagraj w Snake</button>
     <h2>Hasztagi</h2>
@@ -618,6 +622,60 @@ async function handlePdf(file) {
   } catch (e) { toast('Błąd PDF: ' + (e.message || e), 9000); }
 }
 
+/* ============ Przypomnienia w kalendarzu (.ics) ============ */
+const icsEsc = t => String(t ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+const ymd = iso => iso.replace(/-/g, '');
+function nextFixedDate(f) {
+  const st = toDate(f.date), every = f.every || 1, today = toDate(todayISO());
+  for (let k = 0; k < 600; k++) {
+    const y = st.getFullYear(), m = st.getMonth() + k * every, last = new Date(y, m + 1, 0).getDate();
+    const d = new Date(y, m, Math.min(st.getDate(), last));
+    if (d >= today) return isoOf(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+  return f.date;
+}
+function icsEventFor(kind, x) {
+  const yearly = kind === 'yearly';
+  const start = yearly ? x.dueDate : nextFixedDate(x);
+  const rule = yearly ? 'FREQ=YEARLY' : `FREQ=MONTHLY;INTERVAL=${x.every || 1}${x.endDate ? ';UNTIL=' + ymd(x.endDate) : ''}`;
+  const title = `${yearly ? 'Opłata roczna' : 'Płatność'}: ${x.name} (${fmtMoney(x.amount)})`;
+  return ['BEGIN:VEVENT', `UID:${kind}-${x.id}@budzet-domowy`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
+    `DTSTART;VALUE=DATE:${ymd(start)}`, `RRULE:${rule}`, `SUMMARY:${icsEsc(title)}`,
+    `DESCRIPTION:${icsEsc('Przypomnienie z aplikacji Budżet domowy. Po opłaceniu zaznacz „Opłacone” w aplikacji.')}`, 'TRANSP:TRANSPARENT',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title + ' za 7 dni')}`, 'TRIGGER:-P6DT15H', 'END:VALARM',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title + ' jutro')}`, 'TRIGGER:-PT15H', 'END:VALARM', 'END:VEVENT'].join('\r\n');
+}
+function downloadIcs(events, name) {
+  if (!events.length) return toast('Brak pozycji do dodania');
+  const txt = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Budzet domowy//PL', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Budżet – płatności', ...events, 'END:VCALENDAR'].join('\r\n') + '\r\n';
+  const url = URL.createObjectURL(new Blob([txt], { type: 'text/calendar;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast('Pobrano plik kalendarza. Otwórz go, żeby dodać przypomnienia.', 6000);
+}
+function nextMonthlyDate(day) { // day: 'last' albo 1..28
+  const t = toDate(todayISO());
+  for (let k = 0; k < 14; k++) {
+    const y = t.getFullYear(), m = t.getMonth() + k, last = new Date(y, m + 1, 0).getDate();
+    const d = new Date(y, m, day === 'last' ? last : Math.min(+day, last));
+    if (d >= t) return isoOf(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+  return todayISO();
+}
+function makeReminder() {
+  const title = document.getElementById('f-title').value.trim(), day = document.getElementById('f-day').value;
+  if (!title) return toast('Wpisz treść przypomnienia');
+  const offs = [0, 1, 2, 3].filter(n => document.getElementById('f-al-' + n).checked);
+  if (!offs.length) return toast('Zaznacz co najmniej jeden termin alarmu');
+  const alarm = n => ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title + (n ? ` (za ${n} ${n === 1 ? 'dzień' : 'dni'})` : ' (dziś)'))}`, `TRIGGER:${n ? `-P${n - 1}DT15H` : 'PT9H'}`, 'END:VALARM'].join('\r\n');
+  const slug = (title + day).toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 40) || 'x';
+  const ev = ['BEGIN:VEVENT', `UID:reminder-${slug}@budzet-domowy`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
+    `DTSTART;VALUE=DATE:${ymd(nextMonthlyDate(day))}`, `RRULE:FREQ=MONTHLY;BYMONTHDAY=${day === 'last' ? -1 : +day}`,
+    `SUMMARY:${icsEsc('🔔 ' + title)}`, 'TRANSP:TRANSPARENT', ...offs.map(alarm), 'END:VEVENT'].join('\r\n');
+  closeModal(); downloadIcs([ev], 'budzet-przypomnienie.ics');
+}
+const myActiveFixed = () => state.data.fixed.filter(f => f.owner === me() && (!f.endDate || f.endDate >= todayISO()));
+
 const fab = (label, act) => `<button class="fab" data-act="${act}">${ICONS.plus}${label}</button>`;
 const NAV = [['summary', 'Podsumowanie', 'home'], ['expenses', 'Wydatki', 'out'], ['incomes', 'Wpływy', 'inn'], ['yearly', 'Roczne', 'year'], ['settings', 'Ustawienia', 'cog']];
 
@@ -668,6 +726,11 @@ function renderModal() {
   if (m.type === 'import') body = `<h3>Import z banku (PDF)</h3>
     <label class="field"><span>Importuj transakcje od daty</span><input type="date" id="imp-from" value="${m.from}"></label>
     <div id="imp-list">${importListHtml(m)}</div>`;
+  if (m.type === 'reminder') body = `<h3>Własne przypomnienie</h3>
+    <p class="muted small" style="margin-top:-8px">Pojawi się w kalendarzu telefonu i będzie się powtarzać co miesiąc.</p>
+    <label class="field"><span>Treść</span><input type="text" id="f-title" value="${esc(m.title || '')}" placeholder="np. Wpisać rachunki do budżetu"></label>
+    <label class="field"><span>Termin w miesiącu</span><select id="f-day"><option value="last" ${m.day === 'last' ? 'selected' : ''}>Ostatni dzień miesiąca</option>${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${String(m.day) === String(i + 1) ? 'selected' : ''}>${i + 1}. dnia miesiąca</option>`).join('')}</select></label>
+    <div class="field"><span>Alarmy</span>${[[3, '3 dni przed'], [2, '2 dni przed'], [1, '1 dzień przed'], [0, 'w dniu terminu']].map(([n, l]) => `<label class="check" style="margin:6px 0"><input type="checkbox" id="f-al-${n}" ${n > 0 ? 'checked' : ''}> ${l} (o 9:00)</label>`).join('')}</div>`;
   if (m.type === 'taglist') body = tagListHtml(m);
   if (m.type === 'merge') body = `<h3>Połącz hasztagi</h3><p class="muted small">Wszystkie wpisy z pierwszym hasztagiem dostaną drugi. Zmieniają się też wpisy drugiej osoby.</p>
     <label class="field"><span>Zamień…</span><select id="f-from">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>
@@ -675,10 +738,11 @@ function renderModal() {
   const extra = (m.type === 'income' ? it.recurring : m.type === 'fixed') && it.id && !it.endDate ? `<button type="button" class="btn ghost" data-act="end-income">Zakończ od dziś</button>` : '';
   const pay = m.type === 'yearly' && it.id ? `<button type="button" class="btn ghost" data-act="paid">Opłacone → następny rok</button>` : '';
   const del = it.id ? `<button type="button" class="btn danger" data-act="delete">Usuń</button>` : '';
+  const cal = (m.type === 'yearly' || m.type === 'fixed') && it.id ? `<button type="button" class="btn ghost" data-act="ics-one">📅 Przypomnienie w kalendarzu</button>` : '';
   const wrap = document.createElement('div'); wrap.id = 'modal'; wrap.className = 'scrim';
   wrap.innerHTML = `<form class="sheet ${m.type === 'import' ? 'wide' : ''}" data-form="${m.type}"><div class="grab"></div>${body}
-    ${m.type === 'taglist' ? '<div class="actions" style="margin-top:14px"><button type="button" class="btn" data-act="close">Zamknij</button></div>' : `<div class="actions" style="flex-wrap:wrap">${pay}${extra}</div>
-    <div class="actions ${m.type === 'import' ? 'sticky-actions' : ''}"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">${m.type === 'import' ? 'Importuj zaznaczone' : 'Zapisz'}</button></div>`}</form>`;
+    ${m.type === 'taglist' ? '<div class="actions" style="margin-top:14px"><button type="button" class="btn" data-act="close">Zamknij</button></div>' : `<div class="actions" style="flex-wrap:wrap">${pay}${extra}${cal}</div>
+    <div class="actions ${m.type === 'import' ? 'sticky-actions' : ''}"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">${m.type === 'import' ? 'Importuj zaznaczone' : m.type === 'reminder' ? 'Pobierz do kalendarza' : 'Zapisz'}</button></div>`}</form>`;
   wrap.addEventListener('mousedown', e => { if (e.target === wrap) closeModal(); });
   document.body.appendChild(wrap);
 }
@@ -688,6 +752,7 @@ async function submitForm(type) {
   const pending = document.getElementById('tag-in')?.value; if (pending) addTag(pending);
   try {
     if (type === 'taglist') return closeModal();
+    if (type === 'reminder') return makeReminder();
     if (type === 'import') { await saveImport(); return; }
     if (type === 'merge') {
       const from = g('f-from'), to = g('f-to'); if (from === to) return toast('Wybierz dwa różne hasztagi');
@@ -783,6 +848,10 @@ document.addEventListener('click', async e => {
   if (a === 'add-expense') return openModal({ type: 'expense' });
   if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
   if (a === 'tag-list') { state.formTags = []; state.modal = { type: 'taglist', tag: el.dataset.t, scope: state.scope, period: currentPeriod() }; return renderModal(); }
+  if (a === 'add-reminder') return openModal({ type: 'reminder', day: el.dataset.day || 'last', title: el.dataset.title || '' });
+  if (a === 'ics-one') { const it = state.modal.item, k = state.modal.type; return downloadIcs([icsEventFor(k, it)], `przypomnienie-${k}.ics`); }
+  if (a === 'ics-yearly') return downloadIcs(state.data.yearly.filter(y => y.owner === me()).map(y => icsEventFor('yearly', y)), 'budzet-oplaty-roczne.ics');
+  if (a === 'ics-fixed') return downloadIcs(myActiveFixed().map(f => icsEventFor('fixed', f)), 'budzet-stale-platnosci.ics');
   if (a === 'import-pdf') return document.getElementById('pdf-in')?.click();
   if (a === 'add-fixed') return openModal({ type: 'fixed' });
   if (a === 'edit-fixed') return openModal({ type: 'fixed', item: find('fixed', id) });
