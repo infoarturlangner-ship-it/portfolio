@@ -156,3 +156,6 @@ input:focus, select:focus { border-color: var(--green); }
 .imp-tags { margin-top: 6px; min-height: 40px !important; padding: 8px 12px !important; font-size: 15px; }
 .imp-amt { font-weight: 700; white-space: nowrap; font-size: 15px; }
 .sticky-actions { position: sticky; bottom: -24px; background: var(--card); padding: 12px 0 4px; margin-top: 12px; }
+
+.tagrow { cursor: pointer; padding: 6px 4px; margin: -6px -4px; border-radius: 12px; }
+.tagrow:active { background: var(--green-soft); }

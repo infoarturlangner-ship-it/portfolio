@@ -289,15 +289,38 @@ function summaryView() {
     <h2>Na co idą pieniądze · ${who}</h2>
     ${tagRows.length ? `<div class="card">
       <div class="donut-wrap">${donutSvg(pie, tout)}</div>
-      <div class="split" style="margin-top:18px">${tagRows.map(([t, v], i) => `<div>
+      <div class="split" style="margin-top:18px">${tagRows.map(([t, v], i) => `<div class="tagrow" role="button" tabindex="0" data-act="tag-list" data-t="${esc(t)}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="display:flex;align-items:center;gap:8px"><i class="dot" style="background:${sliceColor(t, pie === tagRows || i < 6 ? i : 9)}"></i>${t === 'bez tagu' ? '<span class="muted small">bez tagu</span>' : tagHtml(t)}</span>
-          <span class="num small"><b>${(v / tout * 100).toFixed(v / tout < 0.1 ? 1 : 0)}%</b> · ${fmtMoney(v)}</span></div>
+          <span class="num small"><b>${(v / tout * 100).toFixed(v / tout < 0.1 ? 1 : 0)}%</b> · ${fmtMoney(v)} <span class="muted">›</span></span></div>
         <div class="bar"><i style="width:${Math.max(2, v / tout * 100)}%;background:${sliceColor(t, pie === tagRows || i < 6 ? i : 9)}"></i></div></div>`).join('')}
-      <div class="small muted">Wydatek z kilkoma hasztagami dzieli się po równo między nie.</div></div></div>`
+      <div class="small muted">Dotknij hasztagu, żeby zobaczyć wydatki. Wydatek z kilkoma hasztagami dzieli się po równo między nie.</div></div></div>`
       : '<div class="card empty">Brak wydatków w tym okresie</div>'}`;
 }
 
+function tagListData(m) {
+  const p = m.period, own = x => m.scope === 'all' || x.owner === m.scope;
+  const items = allExpensesIn(p).filter(own).map(e => {
+    const ts = e.tags?.length ? e.tags : ['bez tagu'];
+    return ts.includes(m.tag) ? { e, share: e.amount / ts.length, n: ts.length } : null;
+  }).filter(Boolean);
+  items.sort((a, b) => (a.e.isFixed ? 1 : 0) - (b.e.isFixed ? 1 : 0) || (b.e.date || '').localeCompare(a.e.date || ''));
+  return items;
+}
+function tagListHtml(m) {
+  const items = tagListData(m), total = sum(items, x => x.share);
+  const who = m.scope === 'all' ? 'Razem' : esc(nameOf(m.scope));
+  return `<h3>${m.tag === 'bez tagu' ? 'Bez hasztagu' : '#' + esc(m.tag)}</h3>
+    <div class="card" style="display:flex;justify-content:space-between;margin-bottom:12px"><span class="muted">${who} · ${esc(periodLabel(m.period))}</span><b class="num neg">${fmtMoney(total)}</b></div>
+    <div class="list">${items.map(({ e, share, n }) => {
+      const mine = e.owner === me() && !e.isFixed;
+      return `<${mine ? 'button type="button"' : 'div'} class="row" ${mine ? `data-act="edit-expense" data-id="${e.id}"` : ''}>
+        <div class="avatar">${initial(nameOf(e.owner))}</div>
+        <div class="mid"><div class="t">${esc(e.isFixed ? e.name : (e.note || 'Wydatek'))}</div>
+          <div class="small muted">${e.isFixed ? 'stała płatność' : esc(fmtShort(e.date))}${m.scope === 'all' ? ' · ' + esc(nameOf(e.owner)) : ''}${n > 1 ? ` · dzielone na ${n} hasztagi` : ''}</div></div>
+        <div class="amt num neg">−${fmtMoney(share)}</div></${mine ? 'button' : 'div'}>`;
+    }).join('') || '<div class="empty">Brak wydatków.</div>'}</div>`;
+}
 function expenseRow(e) {
   const mine = e.owner === me();
   return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-expense" data-id="${e.id}"` : ''}>
@@ -645,6 +668,7 @@ function renderModal() {
   if (m.type === 'import') body = `<h3>Import z banku (PDF)</h3>
     <label class="field"><span>Importuj transakcje od daty</span><input type="date" id="imp-from" value="${m.from}"></label>
     <div id="imp-list">${importListHtml(m)}</div>`;
+  if (m.type === 'taglist') body = tagListHtml(m);
   if (m.type === 'merge') body = `<h3>Połącz hasztagi</h3><p class="muted small">Wszystkie wpisy z pierwszym hasztagiem dostaną drugi. Zmieniają się też wpisy drugiej osoby.</p>
     <label class="field"><span>Zamień…</span><select id="f-from">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>
     <label class="field"><span>…na</span><select id="f-to">${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></label>`;
@@ -653,8 +677,8 @@ function renderModal() {
   const del = it.id ? `<button type="button" class="btn danger" data-act="delete">Usuń</button>` : '';
   const wrap = document.createElement('div'); wrap.id = 'modal'; wrap.className = 'scrim';
   wrap.innerHTML = `<form class="sheet ${m.type === 'import' ? 'wide' : ''}" data-form="${m.type}"><div class="grab"></div>${body}
-    <div class="actions" style="flex-wrap:wrap">${pay}${extra}</div>
-    <div class="actions ${m.type === 'import' ? 'sticky-actions' : ''}"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">${m.type === 'import' ? 'Importuj zaznaczone' : 'Zapisz'}</button></div></form>`;
+    ${m.type === 'taglist' ? '<div class="actions" style="margin-top:14px"><button type="button" class="btn" data-act="close">Zamknij</button></div>' : `<div class="actions" style="flex-wrap:wrap">${pay}${extra}</div>
+    <div class="actions ${m.type === 'import' ? 'sticky-actions' : ''}"><button type="button" class="btn ghost" data-act="close">Anuluj</button>${del}<button class="btn" type="submit">${m.type === 'import' ? 'Importuj zaznaczone' : 'Zapisz'}</button></div>`}</form>`;
   wrap.addEventListener('mousedown', e => { if (e.target === wrap) closeModal(); });
   document.body.appendChild(wrap);
 }
@@ -663,6 +687,7 @@ async function submitForm(type) {
   const m = state.modal, it = m.item || {}, g = id => document.getElementById(id)?.value;
   const pending = document.getElementById('tag-in')?.value; if (pending) addTag(pending);
   try {
+    if (type === 'taglist') return closeModal();
     if (type === 'import') { await saveImport(); return; }
     if (type === 'merge') {
       const from = g('f-from'), to = g('f-to'); if (from === to) return toast('Wybierz dwa różne hasztagi');
@@ -757,6 +782,7 @@ document.addEventListener('click', async e => {
   if (a === 'next') { state.offset++; return render(); }
   if (a === 'add-expense') return openModal({ type: 'expense' });
   if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
+  if (a === 'tag-list') { state.formTags = []; state.modal = { type: 'taglist', tag: el.dataset.t, scope: state.scope, period: currentPeriod() }; return renderModal(); }
   if (a === 'import-pdf') return document.getElementById('pdf-in')?.click();
   if (a === 'add-fixed') return openModal({ type: 'fixed' });
   if (a === 'edit-fixed') return openModal({ type: 'fixed', item: find('fixed', id) });
@@ -823,6 +849,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'tag-in') tagUI(); });
 document.addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.classList?.contains('tagrow')) { e.preventDefault(); e.target.click(); return; }
   if (e.target.id !== 'tag-in') return;
   if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(e.target.value); e.target.value = ''; tagUI(); }
   else if (e.key === 'Backspace' && !e.target.value && state.formTags.length) { state.formTags.pop(); tagUI(); }
