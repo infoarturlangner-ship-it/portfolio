@@ -123,7 +123,7 @@ function demoStore() {
     },
     subscribe(cb) { subs.push(cb); cb(get()); },
     async add(col, obj, owner) { const d = get(); d[col].push({ ...obj, id: 'x' + Math.random().toString(36).slice(2, 9), owner: owner || me() }); save(d); emit(); },
-    async addMany(col, arr) { const d = get(); arr.forEach(o => d[col].push({ ...o, id: 'x' + Math.random().toString(36).slice(2, 9), owner: me() })); save(d); emit(); },
+    async addMany(col, arr, owner) { const d = get(); arr.forEach(o => d[col].push({ ...o, id: 'x' + Math.random().toString(36).slice(2, 9), owner: owner || me() })); save(d); emit(); },
     async update(col, id, obj) { const d = get(); const i = d[col].findIndex(x => x.id === id); d[col][i] = { ...d[col][i], ...obj }; save(d); emit(); },
     async remove(col, id) { const d = get(); d[col] = d[col].filter(x => x.id !== id); save(d); emit(); },
     async setFamily(obj) { const d = get(); d.family = { ...d.family, ...obj }; save(d); emit(); },
@@ -208,10 +208,10 @@ function firebaseStore() {
     },
     subscribe() {},
     async add(c, obj, owner) { await F.addDoc(col(c), { ...obj, owner: owner || me(), createdAt: Date.now() }); },
-    async addMany(c, arr) {
+    async addMany(c, arr, owner) {
       for (let i = 0; i < arr.length; i += 400) {
         const b = F.writeBatch(db);
-        arr.slice(i, i + 400).forEach(o => b.set(F.doc(col(c)), { ...o, owner: me(), createdAt: Date.now() }));
+        arr.slice(i, i + 400).forEach(o => b.set(F.doc(col(c)), { ...o, owner: owner || me(), createdAt: Date.now() }));
         await b.commit();
       }
     },
@@ -353,10 +353,10 @@ function expensesView() {
   const fixed = fixedActive(p).filter(f => f.owner === uid);
   const groups = {}; list.forEach(e => (groups[e.date] ||= []).push(e));
   return `<div class="head"><h1>Wydatki</h1></div>${personSwitch()}${periodBar()}
-    ${uid === me() ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button></div>` : ''}
+    ${canEdit(uid) ? `<div style="margin-top:12px"><button class="btn ghost small" data-act="import-pdf">📄 Import z banku (PDF)</button></div>` : ''}
     <div class="card" style="margin:14px 0 4px;display:flex;justify-content:space-between"><span class="muted">Razem w okresie</span><b class="num neg">${fmtMoney(sum(list) + sum(fixed.filter(f => f.due)))}</b></div>
     ${fixed.length || canEdit(uid) ? `<h2>Stałe płatności · ${fmtMoney(sum(fixed.filter(f => f.due)))}</h2><div class="list">${fixed.map(fixedRow).join('')}</div>
-      ${canEdit(uid) ? '<div class="actions" style="margin-top:10px"><button class="btn ghost small" data-act="add-fixed">+ Stały wydatek</button>' + (fixed.length && uid === me() ? '<button class="btn ghost small" data-act="ics-fixed">📅 Do kalendarza</button>' : '') + '</div>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
+      ${canEdit(uid) ? '<div class="actions" style="margin-top:10px"><button class="btn ghost small" data-act="add-fixed">+ Stały wydatek</button>' + (fixed.length ? '<button class="btn ghost small" data-act="ics-fixed">📅 Do kalendarza</button>' : '') + '</div>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
     ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
       : '<div class="empty">Brak wydatków w tym okresie.</div>'}
     ${canEdit(uid) ? fab('Dodaj wydatek', 'add-expense') : ''}`;
@@ -394,7 +394,7 @@ function yearlyView() {
   const list = state.data.yearly.filter(y => y.owner === uid).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   return `<div class="head"><h1>Wydatki roczne</h1></div>${personSwitch()}
     <div class="card" style="display:flex;justify-content:space-between"><span class="muted">Do odłożenia co miesiąc</span><b class="num">${fmtMoney(sum(list, y => y.amount / 12))}</b></div>
-    ${uid === me() && list.length ? '<div style="margin-top:12px"><button class="btn ghost small" data-act="ics-yearly">📅 Wszystkie do kalendarza</button></div>' : ''}
+    ${canEdit(uid) && list.length ? '<div style="margin-top:12px"><button class="btn ghost small" data-act="ics-yearly">📅 Wszystkie do kalendarza</button></div>' : ''}
     <div class="list" style="margin-top:14px">${list.map(yearRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
     ${canEdit(uid) ? fab('Dodaj opłatę roczną', 'add-yearly') : ''}`;
 }
@@ -589,7 +589,7 @@ function tagMemory() {
 }
 function prepareImport(rows, fileName) {
   const known = new Set([...state.data.expenses, ...state.data.incomes].map(x => x.importKey).filter(Boolean));
-  const mem = tagMemory(), myFixed = state.data.fixed.filter(f => f.owner === me()).map(f => f.amount);
+  const mem = tagMemory(), myFixed = state.data.fixed.filter(f => f.owner === addOwner()).map(f => f.amount);
   const prepared = rows.map(r => {
     const mk = merchantKey(r.desc), key = `${r.date}|${r.amount}|${r.saldo}|${r.desc.toUpperCase().slice(0, 40)}`;
     const looksFixed = r.amount < 0 && myFixed.some(a => Math.abs(a - Math.abs(r.amount)) < 0.01);
@@ -598,7 +598,7 @@ function prepareImport(rows, fileName) {
   }).filter(r => r.amount !== 0);
   const t = new Date(); const sd = startDay();
   let b = new Date(t.getFullYear(), t.getMonth() - (t.getDate() < sd ? 2 : 1), sd);
-  return { type: 'import', fileName, rows: prepared.sort((a, b) => b.date.localeCompare(a.date)), from: isoOf(b.getFullYear(), b.getMonth(), b.getDate()) };
+  return { type: 'import', owner: addOwner(), fileName, rows: prepared.sort((a, b) => b.date.localeCompare(a.date)), from: isoOf(b.getFullYear(), b.getMonth(), b.getDate()) };
 }
 function importListHtml(m) {
   const vis = m.rows.map((r, i) => ({ r, i })).filter(({ r }) => !r.dup && r.date >= m.from);
@@ -624,8 +624,8 @@ async function saveImport() {
     } else inc.push({ name: r.desc.slice(0, 60), amount: r.amount, kind: 'extra', type: 'Inne', recurring: false, date: r.date, importKey: r.key, source: 'pdf' });
   });
   if (!exp.length && !inc.length) return toast('Nic nie zaznaczono');
-  await store.addMany('expenses', exp); await store.addMany('incomes', inc);
-  closeModal(); toast(`Zaimportowano: ${exp.length} wydatków${inc.length ? ', ' + inc.length + ' wpływów' : ''}`);
+  await store.addMany('expenses', exp, m.owner); await store.addMany('incomes', inc, m.owner);
+  closeModal(); toast(`Zaimportowano${m.owner && m.owner !== me() ? ' dla ' + nameOf(m.owner) : ''}: ${exp.length} wydatków${inc.length ? ', ' + inc.length + ' wpływów' : ''}`);
 }
 async function handlePdf(file) {
   if (!file) return;
@@ -689,7 +689,7 @@ function makeReminder() {
     `SUMMARY:${icsEsc('🔔 ' + title)}`, 'TRANSP:TRANSPARENT', ...offs.map(alarm), 'END:VEVENT'].join('\r\n');
   closeModal(); downloadIcs([ev], 'budzet-przypomnienie.ics');
 }
-const myActiveFixed = () => state.data.fixed.filter(f => f.owner === me() && (!f.endDate || f.endDate >= todayISO()));
+const myActiveFixed = () => state.data.fixed.filter(f => f.owner === viewUid() && (!f.endDate || f.endDate >= todayISO()));
 
 const fab = (label, act) => `<button class="fab" data-act="${act}">${ICONS.plus}${label}</button>`;
 const NAV = [['summary', 'Podsumowanie', 'home'], ['expenses', 'Wydatki', 'out'], ['incomes', 'Wpływy', 'inn'], ['yearly', 'Roczne', 'year'], ['settings', 'Ustawienia', 'cog']];
@@ -870,7 +870,7 @@ document.addEventListener('click', async e => {
   if (a === 'tag-list') { state.formTags = []; state.modal = { type: 'taglist', tag: el.dataset.t, scope: state.scope, period: currentPeriod() }; return renderModal(); }
   if (a === 'add-reminder') return openModal({ type: 'reminder', day: el.dataset.day || 'last', title: el.dataset.title || '' });
   if (a === 'ics-one') { const it = state.modal.item, k = state.modal.type; return downloadIcs([icsEventFor(k, it)], `przypomnienie-${k}.ics`); }
-  if (a === 'ics-yearly') return downloadIcs(state.data.yearly.filter(y => y.owner === me()).map(y => icsEventFor('yearly', y)), 'budzet-oplaty-roczne.ics');
+  if (a === 'ics-yearly') return downloadIcs(state.data.yearly.filter(y => y.owner === viewUid()).map(y => icsEventFor('yearly', y)), 'budzet-oplaty-roczne.ics');
   if (a === 'ics-fixed') return downloadIcs(myActiveFixed().map(f => icsEventFor('fixed', f)), 'budzet-stale-platnosci.ics');
   if (a === 'import-pdf') return document.getElementById('pdf-in')?.click();
   if (a === 'add-fixed') return openModal({ type: 'fixed' });
