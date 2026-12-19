@@ -35,17 +35,18 @@ const INCOME_TYPES = ['Umowa o pracę (netto)', 'Działalność – mały ZUS', 
 const state = {
   ready: false, screen: 'loading', user: null, family: null,
   data: { incomes: [], expenses: [], yearly: [], fixed: [] },
-  unlocked: false, view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
+  unlocked: false, sumTab: 'overview', cmpMode: 'people', cmpTags: [], view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
 };
 let store;
 
 /* ============ okres rozliczeniowy ============ */
 const startDay = () => state.family?.startDay || 10;
-function currentPeriod() {
+const currentPeriod = () => periodAt(state.offset);
+function periodAt(off) {
   const sd = startDay(), t = new Date();
   let y = t.getFullYear(), m0 = t.getMonth();
   if (t.getDate() < sd) m0 -= 1;
-  const b = new Date(y, m0 + state.offset, 1);
+  const b = new Date(y, m0 + off, 1);
   const start = isoOf(b.getFullYear(), b.getMonth(), sd), end = isoOf(b.getFullYear(), b.getMonth() + 1, sd);
   return { start, end };
 }
@@ -262,7 +263,70 @@ function donutSvg(rows, total) {
     <text x="100" y="98" text-anchor="middle" class="serif" font-size="21" fill="var(--ink)">${esc(fmtMoney(total))}</text>
     <text x="100" y="118" text-anchor="middle" font-size="11" fill="var(--muted)">wydatki</text></svg>`;
 }
+const sumTabs = () => `<div class="seg" style="margin-bottom:14px">${[['overview', 'Podsumowanie'], ['compare', 'Zestawienia']].map(([k, l]) => `<button class="${state.sumTab === k ? 'on' : ''}" data-act="sum-tab" data-t="${k}">${l}</button>`).join('')}</div>`;
+const monthName = p => { const n = new Date(p.start + 'T12:00:00').toLocaleDateString('pl-PL', { month: 'long' }); return n; };
+// kwoty na hasztag (wydatek z kilkoma hasztagami dzieli się po równo)
+function tagMap(p, uid) {
+  const m = {};
+  allExpensesIn(p).filter(e => !uid || e.owner === uid).forEach(e => { const ts = e.tags?.length ? e.tags : ['bez tagu']; ts.forEach(t => m[t] = (m[t] || 0) + e.amount / ts.length); });
+  return m;
+}
+function compareView() {
+  const p = currentPeriod(), ms = members().sort((a, b) => (b.uid === me()) - (a.uid === me()));
+  const people = state.cmpMode === 'people' && ms.length > 1;
+  if (state.scope !== 'all' && !state.family.members[state.scope]) state.scope = 'all';
+  const sc = state.scope, own = x => sc === 'all' || x.owner === sc;
+  let cols, inc, out, maps, diffTxt;
+  if (people) {
+    const [A, B] = ms;
+    cols = [{ h: A.name, uid: A.uid }, { h: B.name, uid: B.uid }];
+    inc = cols.map(c => sum(incomesIn(p).filter(x => x.owner === c.uid))); out = cols.map(c => sum(allExpensesIn(p).filter(x => x.owner === c.uid)));
+    maps = cols.map(c => tagMap(p, c.uid));
+    diffTxt = (a, b) => a > 0 && b > 0 ? (Math.abs(a - b) < 0.005 ? 'tyle samo' : `różnica ${fmtMoney(Math.abs(a - b))} · więcej: ${esc(a > b ? A.name : B.name)}`)
+      : a > 0 ? `tylko ${esc(A.name)}` : `tylko ${esc(B.name)}`;
+  } else {
+    const q = periodAt(state.offset - 1);
+    cols = [{ h: monthName(q), p: q }, { h: monthName(p), p }];
+    inc = cols.map(c => sum(incomesIn(c.p).filter(own))); out = cols.map(c => sum(allExpensesIn(c.p).filter(own)));
+    maps = cols.map(c => { const all = {}; allExpensesIn(c.p).filter(own).forEach(e => { const ts = e.tags?.length ? e.tags : ['bez tagu']; ts.forEach(t => all[t] = (all[t] || 0) + e.amount / ts.length); }); return all; });
+    diffTxt = (a, b) => {
+      if (a > 0 && b > 0) { const d = b - a; return Math.abs(d) < 0.005 ? 'bez zmian' : `<span class="${d > 0 ? 'neg' : 'pos'}">${d > 0 ? '▲ +' : '▼ −'}${fmtMoney(Math.abs(d))} (${d > 0 ? '+' : '−'}${Math.round(Math.abs(d) / a * 100)}%)</span>`; }
+      return b > 0 ? '<span class="neg">nowy wydatek</span>' : 'brak w tym miesiącu';
+    };
+  }
+  const tags = [...new Set(maps.flatMap(m => Object.keys(m)))].sort((x, y) => Math.max(maps[0][y] || 0, maps[1][y] || 0) - Math.max(maps[0][x] || 0, maps[1][x] || 0));
+  state.cmpTags = state.cmpTags.filter(t => tags.includes(t));
+  const val = v => v > 0 ? `<span class="num">${fmtMoney(v)}</span>` : '<span class="muted">—</span>';
+  const row = (t, picked) => {
+    const a = maps[0][t] || 0, b = maps[1][t] || 0;
+    return `<div class="cmp-row ${picked ? 'sel' : ''}">
+      <div class="cmp-t"><span class="cmp-name" role="button" tabindex="0" data-act="tag-list" data-t="${esc(t)}" data-scope="${people ? 'all' : sc}">${t === 'bez tagu' ? '<span class="muted small">bez tagu</span>' : tagHtml(t)}</span>
+        <button type="button" class="cmp-pick ${state.cmpTags.includes(t) ? 'on' : ''}" data-act="cmp-pick" data-t="${esc(t)}" title="Porównaj z innym hasztagiem" aria-label="Wybierz do porównania">⇄</button></div>
+      <div class="cmp-c">${val(a)}</div><div class="cmp-c">${val(b)}</div>
+      <div class="cmp-d small muted">${diffTxt(a, b)}</div></div>`;
+  };
+  const head = `<div class="cmp-row cmp-h"><div></div>${cols.map(c => `<div class="cmp-c">${esc(c.h)}</div>`).join('')}</div>`;
+  const pair = state.cmpTags.length === 2 ? (() => {
+    const [t1, t2] = state.cmpTags, s1 = [0, 1].map(i => maps[i][t1] || 0), s2 = [0, 1].map(i => maps[i][t2] || 0);
+    return `<div class="card cmp-pair"><div style="display:flex;justify-content:space-between;align-items:center"><b>Porównanie hasztagów</b><button class="btn ghost small" data-act="cmp-clear">Wyczyść</button></div>
+      ${head}${row(t1, true)}${row(t2, true)}
+      <div class="small muted" style="margin-top:8px">Razem: #${esc(t1)} ${fmtMoney(s1[0] + s1[1])} · #${esc(t2)} ${fmtMoney(s2[0] + s2[1])}${Math.abs(s1[0] + s1[1] - s2[0] - s2[1]) > 0.005 ? ` · różnica ${fmtMoney(Math.abs(s1[0] + s1[1] - s2[0] - s2[1]))}` : ''}</div></div>`;
+  })() : '';
+  return `<div class="head"><h1>Podsumowanie</h1></div>${sumTabs()}${periodBar()}
+    <div class="seg" style="margin:12px 0 0"><button class="${people ? 'on' : ''}" data-act="cmp-mode" data-m="people" ${ms.length < 2 ? 'disabled' : ''}>Osoby</button><button class="${!people ? 'on' : ''}" data-act="cmp-mode" data-m="months">Z poprzednim miesiącem</button></div>
+    ${people ? '' : scopeSwitch()}
+    <div class="card cmp-sum" style="margin-top:14px">${head}
+      <div class="cmp-row"><div class="cmp-t">Wpływy</div>${inc.map(v => `<div class="cmp-c num pos">${fmtMoney(v)}</div>`).join('')}</div>
+      <div class="cmp-row"><div class="cmp-t">Wydatki</div>${out.map(v => `<div class="cmp-c num neg">${fmtMoney(v)}</div>`).join('')}</div>
+      <div class="cmp-row"><div class="cmp-t"><b>Różnica</b></div>${inc.map((v, i) => `<div class="cmp-c num ${v - out[i] < 0 ? 'neg' : ''}"><b>${fmtMoney(v - out[i])}</b></div>`).join('')}</div></div>
+    ${pair}
+    <h2>Hasztagi · ${esc(people ? periodLabel(p) : monthName(p) + ' i ' + monthName(periodAt(state.offset - 1)))}</h2>
+    ${tags.length ? `<div class="card cmp-list">${head}${tags.map(t => row(t, false)).join('')}
+      <div class="small muted" style="margin-top:10px">Dotknij hasztagu, żeby zobaczyć wydatki. Dotknij ⇄ przy dwóch hasztagach (np. #rachunki i #prąd), żeby zestawić je obok siebie.</div></div>`
+      : '<div class="card empty">Brak wydatków w tych miesiącach</div>'}`;
+}
 function summaryView() {
+  if (state.sumTab === 'compare') return compareView();
   const p = currentPeriod(), ms = members();
   if (state.scope !== 'all' && !state.family.members[state.scope]) state.scope = 'all';
   const sc = state.scope, own = x => sc === 'all' || x.owner === sc;
@@ -278,7 +342,7 @@ function summaryView() {
   const who = sc === 'all' ? 'Razem' : esc(nameOf(sc));
   return `
     <div class="head"><h1>Podsumowanie</h1></div>
-    ${periodBar()}
+    ${sumTabs()}${periodBar()}
     ${scopeSwitch()}
     <div class="card hero" style="margin-top:14px">
       <div class="label">${who}: zostaje po odłożeniu na opłaty roczne</div>
@@ -859,6 +923,10 @@ document.addEventListener('click', async e => {
   if (a === 'snake-toggle') return snakeToggle();
   if (a === 'snake-dir') return snakeSetDir(el.dataset.d);
   if (a === 'nav') { snakeStop(); state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
+  if (a === 'sum-tab') { state.sumTab = el.dataset.t; return render(); }
+  if (a === 'cmp-mode') { state.cmpMode = el.dataset.m; return render(); }
+  if (a === 'cmp-pick') { const t = el.dataset.t, i = state.cmpTags.indexOf(t); if (i >= 0) state.cmpTags.splice(i, 1); else state.cmpTags = [...state.cmpTags, t].slice(-2); return render(); }
+  if (a === 'cmp-clear') { state.cmpTags = []; return render(); }
   if (a === 'scope') { state.scope = el.dataset.s; return render(); }
   if (a === 'toggle-lock') { state.unlocked = !state.unlocked; toast(state.unlocked ? 'Edycja danych drugiej osoby włączona' : 'Zablokowane – tylko do odczytu'); return render(); }
   if (a === 'claim-admin') { await store.setFamily({ adminUid: me() }); toast('Jesteś opiekunem budżetu'); return render(); }
@@ -867,7 +935,7 @@ document.addEventListener('click', async e => {
   if (a === 'next') { state.offset++; return render(); }
   if (a === 'add-expense') return openModal({ type: 'expense' });
   if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
-  if (a === 'tag-list') { state.formTags = []; state.modal = { type: 'taglist', tag: el.dataset.t, scope: state.scope, period: currentPeriod() }; return renderModal(); }
+  if (a === 'tag-list') { state.formTags = []; state.modal = { type: 'taglist', tag: el.dataset.t, scope: el.dataset.scope || state.scope, period: currentPeriod() }; return renderModal(); }
   if (a === 'add-reminder') return openModal({ type: 'reminder', day: el.dataset.day || 'last', title: el.dataset.title || '' });
   if (a === 'ics-one') { const it = state.modal.item, k = state.modal.type; return downloadIcs([icsEventFor(k, it)], `przypomnienie-${k}.ics`); }
   if (a === 'ics-yearly') return downloadIcs(state.data.yearly.filter(y => y.owner === viewUid()).map(y => icsEventFor('yearly', y)), 'budzet-oplaty-roczne.ics');
@@ -970,3 +1038,13 @@ applyTheme();
   render();
   try { await store.init(); } catch (e) { $app.innerHTML = `<div class="auth"><h1>Błąd</h1><p>${esc(e.message)}</p></div>`; }
 })();
+
+// przesunięcie palcem w bok na ekranie Podsumowanie przełącza „Podsumowanie” ↔ „Zestawienia”
+let sw2 = null;
+document.addEventListener('touchstart', e => { sw2 = (state.view === 'summary' && !state.modal && !e.target.closest('.seg,.donut-wrap')) ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (!sw2) return; const t = e.changedTouches[0], dx = t.clientX - sw2.x, dy = t.clientY - sw2.y; sw2 = null;
+  if (Math.abs(dx) < 70 || Math.abs(dy) > 50) return;
+  const want = dx < 0 ? 'compare' : 'overview';
+  if (state.sumTab !== want) { state.sumTab = want; render(); }
+}, { passive: true });
