@@ -35,7 +35,7 @@ const INCOME_TYPES = ['Umowa o pracę (netto)', 'Działalność – mały ZUS', 
 const state = {
   ready: false, screen: 'loading', user: null, family: null,
   data: { incomes: [], expenses: [], yearly: [], fixed: [] },
-  unlocked: false, sumTab: 'overview', cmpMode: 'people', cmpTags: [], view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
+  selMode: false, sel: new Set(), unlocked: false, sumTab: 'overview', cmpMode: 'people', cmpTags: [], view: 'summary', scope: 'all', viewUid: null, offset: 0, modal: null, formTags: [], authMode: 'login', authErr: ''
 };
 let store;
 
@@ -395,9 +395,17 @@ function tagListHtml(m) {
         <div class="amt num neg">−${fmtMoney(share)}</div></${mine ? 'button' : 'div'}>`;
     }).join('') || '<div class="empty">Brak wydatków.</div>'}</div>`;
 }
+// zaznaczanie wielu pozycji (długie przytrzymanie wiersza) – do zbiorczego usuwania
+const rowAct = (mine, act, col, id) => !mine ? '' : state.selMode ? `data-act="sel-toggle" data-k="${col}:${id}"` : `data-act="${act}" data-id="${id}" data-k="${col}:${id}"`;
+const selBox = (mine, col, id) => state.selMode && mine ? `<span class="selbox ${state.sel.has(col + ':' + id) ? 'on' : ''}" aria-hidden="true">✓</span>` : '';
+const selReset = () => { state.selMode = false; state.sel = new Set(); };
+const selBar = () => !state.selMode ? '' : `<div class="selbar"><b>Zaznaczono: ${state.sel.size}</b>
+  <button class="btn ghost small" data-act="sel-all">Wszystko</button>
+  <button class="btn danger small" data-act="sel-delete" ${state.sel.size ? '' : 'disabled'}>Usuń</button>
+  <button class="btn ghost small" data-act="sel-cancel">Anuluj</button></div>`;
 function expenseRow(e) {
   const mine = canEdit(e.owner);
-  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-expense" data-id="${e.id}"` : ''}>
+  return `<${mine ? 'button' : 'div'} class="row" ${rowAct(mine, 'edit-expense', 'expenses', e.id)}>${selBox(mine, 'expenses', e.id)}
     <div class="avatar">${initial(nameOf(e.owner))}</div>
     <div class="mid"><div class="t">${esc(e.note || (e.tags || []).map(t => '#' + t).join(' ') || 'Wydatek')}</div>
     ${e.tags?.length ? `<div class="tags">${e.tags.map(t => tagHtml(t)).join('')}</div>` : ''}</div>
@@ -405,7 +413,7 @@ function expenseRow(e) {
 }
 function fixedRow(f) {
   const mine = canEdit(f.owner);
-  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-fixed" data-id="${f.id}"` : ''}>
+  return `<${mine ? 'button' : 'div'} class="row" ${rowAct(mine, 'edit-fixed', 'fixed', f.id)}>${selBox(mine, 'fixed', f.id)}
     <div class="mid"><div class="t">${esc(f.name)}</div>
     ${f.tags?.length ? `<div class="tags">${f.tags.map(t => tagHtml(t)).join('')}</div>` : ''}
     <div class="small muted">${everyLabel(f.every)}${f.endDate ? ' · do ' + fmtShort(f.endDate) : ''}${f.due === false ? ' · w tym okresie bez płatności' : ''}</div></div>
@@ -423,12 +431,12 @@ function expensesView() {
       ${canEdit(uid) ? '<div class="actions" style="margin-top:10px"><button class="btn ghost small" data-act="add-fixed">+ Stały wydatek</button>' + (fixed.length ? '<button class="btn ghost small" data-act="ics-fixed">📅 Do kalendarza</button>' : '') + '</div>' : ''}<h2>Pozostałe wydatki</h2>` : ''}
     ${list.length ? Object.entries(groups).map(([d, es]) => `<div class="day">${esc(fmtLong(d))}</div><div class="list">${es.map(expenseRow).join('')}</div>`).join('')
       : '<div class="empty">Brak wydatków w tym okresie.</div>'}
-    ${canEdit(uid) ? fab('Dodaj wydatek', 'add-expense') : ''}`;
+    ${canEdit(uid) && !state.selMode ? fab('Dodaj wydatek', 'add-expense') : ''}${selBar()}`;
 }
 
 function incomeRow(i) {
   const mine = canEdit(i.owner);
-  return `<${mine ? 'button' : 'div'} class="row" ${mine ? `data-act="edit-income" data-id="${i.id}"` : ''}>
+  return `<${mine ? 'button' : 'div'} class="row" ${rowAct(mine, 'edit-income', 'incomes', i.id)}>${selBox(mine, 'incomes', i.id)}
     <div class="mid"><div class="t">${esc(i.name)}</div>
     <div class="small muted">${esc(i.type || '')}${i.recurring ? ' · co miesiąc' + (i.endDate ? ' (zakończone ' + fmtShort(i.endDate) + ')' : '') : ' · ' + fmtShort(i.date)}</div></div>
     <div class="amt num pos">+${fmtMoney(i.amount)}</div></${mine ? 'button' : 'div'}>`;
@@ -442,7 +450,7 @@ function incomesView() {
     <div class="card" style="display:flex;justify-content:space-between"><span class="muted">W okresie ${periodLabel(p)}</span><b class="num pos">${fmtMoney(total)}</b></div>
     <h2>Wynagrodzenie</h2><div class="list">${main.map(incomeRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
     <h2>Dodatkowe wpływy</h2><div class="list">${extra.map(incomeRow).join('') || '<div class="empty">Brak wpisów.</div>'}</div>
-    ${canEdit(uid) ? `<div class="actions" style="margin-top:18px"><button class="btn ghost" data-act="add-income" data-kind="main">+ Wynagrodzenie</button><button class="btn ghost" data-act="add-income" data-kind="extra">+ Dodatkowy wpływ</button></div>` : ''}`;
+    ${canEdit(uid) ? `<div class="actions" style="margin-top:18px"><button class="btn ghost" data-act="add-income" data-kind="main">+ Wynagrodzenie</button><button class="btn ghost" data-act="add-income" data-kind="extra">+ Dodatkowy wpływ</button></div>` : ''}${selBar()}`;
 }
 
 function yearRow(y) {
@@ -922,7 +930,17 @@ document.addEventListener('click', async e => {
   if (a === 'snake-back') { snakeStop(); state.view = 'settings'; return render(); }
   if (a === 'snake-toggle') return snakeToggle();
   if (a === 'snake-dir') return snakeSetDir(el.dataset.d);
-  if (a === 'nav') { snakeStop(); state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
+  if (a === 'nav') { selReset(); snakeStop(); state.view = el.dataset.v; state.viewUid = null; state.offset = 0; return render(); }
+  if (a === 'sel-toggle') { const k = el.dataset.k; state.sel.has(k) ? state.sel.delete(k) : state.sel.add(k); return render(); }
+  if (a === 'sel-all') { document.querySelectorAll('.row[data-k]').forEach(r => state.sel.add(r.dataset.k)); return render(); }
+  if (a === 'sel-cancel') { selReset(); return render(); }
+  if (a === 'sel-delete') {
+    const keys = [...state.sel]; if (!keys.length) return;
+    if (!confirm(`Na pewno usunąć zaznaczone pozycje (${keys.length})? Tego nie da się cofnąć.`)) return;
+    let ok = 0;
+    for (const k of keys) { const [c, ...r] = k.split(':'); try { await store.remove(c, r.join(':')); ok++; } catch (er) { console.error(er); } }
+    selReset(); toast(ok === keys.length ? `Usunięto: ${ok}` : `Usunięto ${ok} z ${keys.length} – reszty nie udało się usunąć`); return render();
+  }
   if (a === 'sum-tab') { state.sumTab = el.dataset.t; return render(); }
   if (a === 'cmp-mode') { state.cmpMode = el.dataset.m; return render(); }
   if (a === 'cmp-pick') { const t = el.dataset.t, i = state.cmpTags.indexOf(t); if (i >= 0) state.cmpTags.splice(i, 1); else state.cmpTags = [...state.cmpTags, t].slice(-2); return render(); }
@@ -930,9 +948,9 @@ document.addEventListener('click', async e => {
   if (a === 'scope') { state.scope = el.dataset.s; return render(); }
   if (a === 'toggle-lock') { state.unlocked = !state.unlocked; toast(state.unlocked ? 'Edycja danych drugiej osoby włączona' : 'Zablokowane – tylko do odczytu'); return render(); }
   if (a === 'claim-admin') { await store.setFamily({ adminUid: me() }); toast('Jesteś opiekunem budżetu'); return render(); }
-  if (a === 'person') { state.viewUid = el.dataset.uid; return render(); }
-  if (a === 'prev') { state.offset--; return render(); }
-  if (a === 'next') { state.offset++; return render(); }
+  if (a === 'person') { selReset(); state.viewUid = el.dataset.uid; return render(); }
+  if (a === 'prev') { selReset(); state.offset--; return render(); }
+  if (a === 'next') { selReset(); state.offset++; return render(); }
   if (a === 'add-expense') return openModal({ type: 'expense' });
   if (a === 'edit-expense') return openModal({ type: 'expense', item: find('expenses', id) });
   if (a === 'tag-list') { state.formTags = []; state.modal = { type: 'taglist', tag: el.dataset.t, scope: el.dataset.scope || state.scope, period: currentPeriod() }; return renderModal(); }
@@ -1048,3 +1066,21 @@ document.addEventListener('touchend', e => {
   const want = dx < 0 ? 'compare' : 'overview';
   if (state.sumTab !== want) { state.sumTab = want; render(); }
 }, { passive: true });
+
+// długie przytrzymanie wiersza wydatku/wpływu włącza zaznaczanie wielu pozycji
+let lp = null, lpFired = false;
+document.addEventListener('pointerdown', e => {
+  const row = e.target.closest?.('.row[data-k]');
+  if (!row || state.selMode || !['expenses', 'incomes'].includes(state.view) || e.button > 0) return;
+  const x = e.clientX, y = e.clientY;
+  clearTimeout(lp?.t);
+  lp = { x, y, t: setTimeout(() => {
+    lp = null; lpFired = true; navigator.vibrate?.(25);
+    state.selMode = true; state.sel = new Set([row.dataset.k]); render();
+  }, 550) };
+});
+document.addEventListener('pointermove', e => { if (lp && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) { clearTimeout(lp.t); lp = null; } });
+['pointerup', 'pointercancel', 'pointerleave'].forEach(t => document.addEventListener(t, () => { if (lp) { clearTimeout(lp.t); lp = null; } setTimeout(() => { lpFired = false; }, 400); }));
+// po długim przytrzymaniu nie wykonuj zwykłego kliknięcia (otwarcia edycji)
+document.addEventListener('click', e => { if (lpFired) { e.stopImmediatePropagation(); e.preventDefault(); lpFired = false; } }, true);
+document.addEventListener('contextmenu', e => { if (e.target.closest?.('.row[data-k]')) e.preventDefault(); });
